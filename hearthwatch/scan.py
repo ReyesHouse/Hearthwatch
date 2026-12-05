@@ -174,24 +174,6 @@ def _node_args(args: list[str]) -> tuple[list[str], list[str]]:
     return pre, plain
 
 
-def _node_code_files(args: list[str]) -> list[str]:
-    """Files a node command line will run: preloads, then the entrypoint (the first plain argument)."""
-    out, i = [], 0
-    while i < len(args):
-        a = args[i]
-        if "=" in a and a.split("=", 1)[0] in _NODE_CODE_VALUE:
-            out.append(a.split("=", 1)[1])
-        elif a in _NODE_TAKES_VALUE:
-            if a in _NODE_CODE_VALUE and i + 1 < len(args):
-                out.append(args[i + 1])
-            i += 1
-        elif not a.startswith("-"):
-            out.append(a)
-            break                              # everything after the entrypoint belongs to the program
-        i += 1
-    return out
-
-
 def roots_from_services(services: list[dict], exists=os.path.exists) -> dict:
     py, node, excluded, system_py, ppdirs, unmapped = set(), set(), set(), False, set(), set()
     accepted_units, starts = set(), []
@@ -318,6 +300,9 @@ def read_python_env(venv: str) -> list[tuple[str, str]]:
 def read_node_root(root: str) -> tuple[list[tuple[str, str]], str]:
     for rel in ("node_modules/.package-lock.json", "package-lock.json"):
         f = os.path.join(root, rel)
+        if os.path.islink(f):
+            READ_GAPS.append(f + " (lockfile is a link, not followed)")
+            return [], ""
         if os.path.exists(f):
             break
     else:
@@ -665,7 +650,7 @@ def render_report(inv: dict, out: dict) -> str:
         lines.append(f"## {title} ({len(rows)})")
         for k in rows:
             g = groups[k]
-            fx = ", ".join(sorted(g["fixed"])[-2:]) or "no fix listed"
+            fx = ", ".join(sorted(g["fixed"], key=_vt)[-2:]) or "no fix listed"
             cnt = ", ".join(f"{n} {lv}" for lv, n in sorted(g["levels"].items(), key=lambda x: rank[x[0]]))
             lines.append(_clean(f"- {k[0]} {k[1]} {k[2]}: {cnt}; fixed in {fx}; in {', '.join(g['where'])}", 1000))
         lines.append("")

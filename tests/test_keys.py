@@ -1,4 +1,5 @@
 """Leaked-key search tests: shapes found, the key itself never stored, live keys flagged. All fake values."""
+import json
 import os
 import sys
 import unittest
@@ -80,7 +81,7 @@ class TestHistoryScope(unittest.TestCase):
             subprocess.run(g + ["add", "f"], check=True)
             subprocess.run(g + ["commit", "-q", "-m", str(i)], check=True)
         dst = os.path.join(tempfile.mkdtemp(), "c")
-        subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + src.replace(os.sep, "/"), dst], check=True)
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "file://" + ("/" if os.name == "nt" else "") + src.replace(os.sep, "/"), dst], check=True)
         self.assertEqual(keys.history_gaps(src), [])
         self.assertTrue(any("shallow" in x for x in keys.history_gaps(dst)))
 
@@ -205,6 +206,22 @@ class TestRedactionSpellings(unittest.TestCase):
         out = list(keys.scan_text_lines([({"repo": "r", "commit": "c", "file": name}, "t = '" + FAKE_TG + "'")], set()))
         self.assertTrue(out)
         self.assertTrue(all(FAKE_GH not in x["file"] for x in out), out)
+
+
+class TestAllowExpiry(unittest.TestCase):
+    def test_expired_entry_counts_again(self):
+        import tempfile
+        f = os.path.join(tempfile.mkdtemp(), "allow.json")
+        with open(f, "w", encoding="utf-8") as fh:
+            json.dump([{"fp": "aaa", "reason": "x", "review": "2030-01-01"},
+                       {"fp": "bbb", "reason": "x", "review": "2020-01-01"}], fh)
+        old = keys.ALLOW
+        keys.ALLOW = f
+        try:
+            got = keys.allowed(today="2026-06-01")
+        finally:
+            keys.ALLOW = old
+        self.assertEqual(set(got), {"aaa"})
 
 
 if __name__ == "__main__":

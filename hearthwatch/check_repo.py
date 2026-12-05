@@ -106,7 +106,6 @@ def apply_allow(findings: list, hashes: dict, allow: list, today: str) -> list:
     return keep
 
 
-TEST_PATH = re.compile(r"(?i)(^|/)(tests?|__tests__|spec|fixtures?)/|\.(test|spec)\.[a-z]+$")
 
 
 def _ext(path: str) -> str:
@@ -141,7 +140,7 @@ def check_file(path: str, data: bytes, out: list) -> None:
     if base == "package.json":
         for m in re.finditer(r'"(preinstall|install|postinstall|prepublish|preuninstall|postuninstall|prepare)"\s*:\s*"([^"]*)"', text):
             hook, cmd = m.group(1), m.group(2)
-            sev = "medium" if hook == "prepare" else "high"
+            sev = "medium"                       # a plain hook is common; downloads/decoding make it critical below
             if hook == "prepare" and re.search(r"husky|tsc|build", cmd):
                 sev = "low"
             if re.search(r"curl|wget|node\s+-e|python[0-9.]*\s+-c|base64|eval|\bnc\b", cmd) or SENS_RE.search(cmd):
@@ -200,7 +199,8 @@ def check_file(path: str, data: bytes, out: list) -> None:
         if is_agent:
             for rx, why in INJ:
                 if rx.search(ln):
-                    sev = "critical" if (SENS_RE.search(ln) or SINK_RE.search(ln)) else "high"
+                    near = "\n".join(lines[max(0, i - 1 - WINDOW):i + WINDOW])   # instructions split over lines
+                    sev = "critical" if (SENS_RE.search(near) or SINK_RE.search(near)) else "high"
                     finding(out, sev, "agent-injection", path, i, why, ln)
                     break
         if has_mcp and POISON_RE.search(ln):
@@ -217,9 +217,12 @@ def check_file(path: str, data: bytes, out: list) -> None:
                             "reads a secret file near a network call", ln)
 
 
+WINDOW = 4
+
+
 def verdict(findings: list) -> str:
     worst = max((SEV.index(f["sev"]) for f in findings if not f.get("allowed")), default=0)
-    return "RED" if worst >= SEV.index("critical") else "YELLOW" if worst >= SEV.index("medium") else "GREEN"
+    return "RED" if worst >= SEV.index("high") else "YELLOW" if worst >= SEV.index("medium") else "GREEN"
 
 
 # ---------------------------------------------------------------- reading a repo (never executing it)
@@ -282,9 +285,42 @@ def files_from_git(gitdir: str, env: dict):
     entries = [e for e in ls.split(b"\x00") if e]
     if len(entries) > MAX_FILES:
         raise RuntimeError(f"too many files ({len(entries)})")
+    parsed = []
     for e in entries:
         meta, path = e.split(b"\t", 1)
         mode, typ, sha = meta.split(b" ")
+        parsed.append((mode, typ, sha, path))
+    blobs = [sha for mode, typ, sha, _ in parsed if typ == b"blob" and mode != b"120000"]
+    sizes = {}
+    if blobs:
+        chk = subprocess.run(["git", "--git-dir", gitdir, "cat-file", "--batch-check"], input=b"\n".join(blobs) + b"\n",
+                             capture_output=True, env=env, timeout=300, check=True, preexec_fn=lim).stdout
+        for line in chk.splitlines():
+            parts = line.split(b" ")
+            if len(parts) == 3:
+                sizes[parts[0]] = int(parts[2])
+    want = [s for s in dict.fromkeys(blobs) if sizes.get(s, MAX_FILE + 1) <= MAX_FILE]
+    contents = {}
+    if want:
+        cat = subprocess.Popen(["git", "--git-dir", gitdir, "cat-file", "--batch"], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, env=env, preexec_fn=lim)
+        try:
+            out, _ = cat.communicate(b"\n".join(want) + b"\n", timeout=300)
+        finally:
+            if cat.poll() is None:
+                cat.kill()
+        if cat.returncode != 0:
+            raise RuntimeError(f"git cat-file exited {cat.returncode}")
+        pos = 0
+        while pos < len(out):
+            nl = out.index(b"\n", pos)
+            head = out[pos:nl].split(b" ")
+            if len(head) != 3:
+                raise RuntimeError("git cat-file gave an unexpected answer")
+            n = int(head[2])
+            contents[head[0]] = out[nl + 1:nl + 1 + n]
+            pos = nl + 1 + n + 1
+    for mode, typ, sha, path in parsed:
         p = path.decode("utf-8", errors="surrogateescape")   # lossless: two byte-different names stay different
         if typ != b"blob":
             yield p, None, "submodule (not followed, not read)" if typ == b"commit" else f"skipped: {typ.decode()}"
@@ -292,14 +328,16 @@ def files_from_git(gitdir: str, env: dict):
         if mode == b"120000":
             yield p, None, "symlink (not followed)"
             continue
-        size = int(subprocess.run(["git", "--git-dir", gitdir, "cat-file", "-s", sha.decode()],
-                                  capture_output=True, env=env, timeout=30, check=True).stdout)
-        if size > MAX_FILE:
-            yield p, None, f"skipped: {size} bytes"
+        if sha not in sizes:
+            yield p, None, "skipped: could not read its size"
             continue
-        data = subprocess.run(["git", "--git-dir", gitdir, "cat-file", "blob", sha.decode()],
-                              capture_output=True, env=env, timeout=30, check=True).stdout
-        yield p, data, None
+        if sizes[sha] > MAX_FILE:
+            yield p, None, f"skipped: {sizes[sha]} bytes"
+            continue
+        if sha not in contents:
+            yield p, None, "skipped: content not returned"
+            continue
+        yield p, contents[sha], None
 
 
 def files_from_folder(root: str):
@@ -488,8 +526,8 @@ def main(argv: list[str]) -> int:
         print("  (repo text hidden: it is untrusted and may be aimed at an AI. A person can add --show-text.)")
     if known:
         print(f"  known-okay (allowlisted, content unchanged): {known}")
-    if len(res["findings"]) > 60:
-        print(f"  ... {len(res['findings']) - 60} more")
+    if len(shown) > 60:
+        print(f"  ... {len(shown) - 60} more")
     if res["skipped"]:
         print(f"  not read: {len(res['skipped'])} ({'; '.join(res['skipped'][:5])}{' ...' if len(res['skipped']) > 5 else ''})")
     print("  GREEN means no KNOWN trick was found, never a promise. RED = stop and have a person look.")

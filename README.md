@@ -70,8 +70,8 @@ reading a secret near a network call, GitHub workflow tricks, programs hiding be
 | Exit | Verdict | Meaning |
 |---|---|---|
 | 0 | GREEN | No known trick found. Not a promise. |
-| 1 | YELLOW | Normal for many honest repos (install scripts, workflows). **Any HIGH finding: have a person look.** |
-| 2 | RED | Stop. Have a person look before installing. |
+| 1 | YELLOW | Normal for many honest repos (install scripts, workflows). Read the findings. |
+| 2 | RED | A high or critical finding. Stop. Have a person look before installing. |
 | 3 | error | It couldn't run (bad link, git missing...). |
 | 4 | INCOMPLETE | Something couldn't be read. Treat it like RED. |
 
@@ -148,6 +148,9 @@ live secret file couldn't be read, and git is run so a repo's own settings can't
 test keys as known-okay in `keys.allowlist` (`[{"fp", "reason", "review"}]`).
 
 ## What it does NOT catch (read this)
+
+- `scan` asks the system service manager (`systemctl`) what runs. Services started with `systemctl --user`,
+  containers (Docker, Podman) and programs started by hand are not seen.
 
 - Attacks nobody has reported yet. OSV and the check rules only know known tricks.
 - OS packages are inventoried for `hit` but not yet checked against advisories.

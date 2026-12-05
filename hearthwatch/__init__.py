@@ -1,2 +1,2 @@
-"""Hearthwatch: a watchman for one server where AI agents live."""
-__version__ = "0.1.0"
+"""Hearthwatch: helps you look after a single Linux server."""
+__version__ = "0.1.2"

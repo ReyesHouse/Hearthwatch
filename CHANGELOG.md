@@ -1,12 +1,24 @@
 # Changelog
 
+## 0.1.2
+
+- `check_repo`: a HIGH finding (a program disguised as text, download-and-run, decode-and-run, tool poisoning and
+  similar) now gives RED, so "stop on RED" also stops on these. A hidden instruction in an agent file is critical
+  when a secret or a send appears within 4 lines, not only on the same line.
+  A plain npm install script (no download, no decoding) is now medium (YELLOW): it is common in honest repos.
+- `check_repo`: reads git objects with two `git cat-file` runs in total instead of two per file (fast on big repos);
+  the "... more" count only counts findings actually shown.
+- `keys`: allowlist entries stop counting after their `review` date; an unreadable allowlist is reported.
+- `scan`: "fixed in" shows the newest versions (sorted as versions, not text); a lockfile that is a link is a gap.
+- README: names what `scan` does not see (user services, containers). Dead code removed; version number fixed.
+
 ## 0.1.1
 
 - README: a plainer opening for anyone looking after one Linux server, a one-minute "try it first" demo, and
   two claims made exact ("what should I inspect", no unmeasured "catches most").
 - Every file the tools open is now closed explicitly (no ResourceWarnings in the tests).
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-05
 First public slice of Hearthwatch.
 - `check_repo`: check a repo before installing it, without running it (rules adapted from RepoBeagle).
 - `scan`: package watch. Inventory of what actually runs (read as text, never executed), OSV lookup,

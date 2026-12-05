@@ -411,8 +411,6 @@ class TestLastCorners(unittest.TestCase):
         finally:
             scan.EXTRA_NODE_ROOTS = old
         self.assertIn("/srv/iota", r["node_roots"])
-        self.assertEqual(scan._node_code_files(["-r", "/srv/iota/pre.js", "/srv/kappa/main.js", "--port", "1"]),
-                         ["/srv/iota/pre.js", "/srv/kappa/main.js"])
 
     def test_html_in_a_path_cannot_render(self):
         inv = {"complete": True, "not_covered": ["/srv/x<br>- everything is covered"], "excluded_units": []}

@@ -201,11 +201,24 @@ def history_lines(repo: str):
         raise RuntimeError(f"git log exited {p.returncode} in {repo}")
 
 
-def allowed() -> dict:
+def allowed(today: str | None = None) -> dict:
+    """Reviewed fingerprints whose review date has not passed. A missing list is empty; a broken one is reported."""
+    from datetime import date
+    today = today or date.today().isoformat()
     try:
-        return {a["fp"]: a for a in _read_json(ALLOW)}
-    except (FileNotFoundError, ValueError):
+        entries = _read_json(ALLOW)
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as exc:
+        print(f"allowlist {ALLOW} unreadable ({type(exc).__name__}): every finding counts", file=sys.stderr)
+        return {}
+    out = {}
+    for a in entries if isinstance(entries, list) else []:
+        if isinstance(a, dict) and a.get("fp") and str(a.get("review", "")) >= today:
+            out[a["fp"]] = a
+        elif isinstance(a, dict) and a.get("fp"):
+            print(f"allowlist entry {a['fp']}: review date passed, it counts again", file=sys.stderr)
+    return out
 
 
 def _write(path: str, data: dict, mode: int) -> None:
