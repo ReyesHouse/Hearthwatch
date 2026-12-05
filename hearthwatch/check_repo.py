@@ -85,7 +85,8 @@ def load_allow(path: str = None) -> list:
     If the file changes, its sha256 no longer matches and the finding counts again."""
     import json
     try:
-        return json.load(open(path or ALLOW_FILE, encoding="utf-8"))
+        with open(path or ALLOW_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as exc:     # unreadable list = no list: more findings shown, never fewer

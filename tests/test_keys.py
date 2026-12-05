@@ -15,6 +15,11 @@ def run(lines, live=frozenset()):
     return list(keys.scan_text_lines([({"repo": "r", "commit": "c1", "file": "f"}, t) for t in lines], set(live)))
 
 
+
+def _wr(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
 class TestKeys(unittest.TestCase):
     def test_shapes_found_and_key_never_stored(self):
         out = run([f"token = '{FAKE_GH}'", f"bot {FAKE_TG}", f"CF_API_TOKEN={FAKE_CF}",
@@ -71,7 +76,7 @@ class TestHistoryScope(unittest.TestCase):
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", src]
         subprocess.run(["git", "init", "-q", src], check=True)
         for i in range(2):
-            open(os.path.join(src, "f"), "w").write(str(i))
+            _wr(os.path.join(src, "f"), str(i))
             subprocess.run(g + ["add", "f"], check=True)
             subprocess.run(g + ["commit", "-q", "-m", str(i)], check=True)
         dst = os.path.join(tempfile.mkdtemp(), "c")
@@ -82,7 +87,7 @@ class TestHistoryScope(unittest.TestCase):
     def test_backup_only_live_source_is_an_error(self):
         import tempfile
         d = tempfile.mkdtemp()
-        open(os.path.join(d, "app.env.bak"), "w").write("X=1\n")
+        _wr(os.path.join(d, "app.env.bak"), "X=1\n")
         old = keys.LIVE_SECRET_FILES
         keys.LIVE_SECRET_FILES = [os.path.join(d, "app.env*")]
         try:
@@ -154,7 +159,7 @@ class TestEmptyFileNames(unittest.TestCase):
         d = tempfile.mkdtemp()
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
         subprocess.run(["git", "init", "-q", d], check=True)
-        open(os.path.join(d, "x-" + FAKE_GH + ".txt"), "w").close()        # empty file: no +++ line in the patch
+        _wr(os.path.join(d, "x-" + FAKE_GH + ".txt"), "")        # empty file: no +++ line in the patch
         subprocess.run(g + ["add", "-A"], check=True)
         subprocess.run(g + ["commit", "-q", "-m", "empty"], check=True)
         got = list(keys.scan_text_lines(keys.history_lines(d), set()))
@@ -169,7 +174,7 @@ class TestQuotedNames(unittest.TestCase):
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
         subprocess.run(["git", "init", "-q", d], check=True)
         name = "caf" + chr(233) + "-" + FAKE_GH + ".txt"        # non-ASCII: git would quote it by default
-        open(os.path.join(d, name), "w").close()
+        _wr(os.path.join(d, name), "")
         subprocess.run(g + ["add", "-A"], check=True)
         subprocess.run(g + ["commit", "-q", "-m", "empty"], check=True)
         got = list(keys.scan_text_lines(keys.history_lines(d), set()))
@@ -187,7 +192,7 @@ class TestNameSpellings(unittest.TestCase):
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
         subprocess.run(["git", "init", "-q", d], check=True)
         name = "caf" + chr(233) + FAKE_GH + ".txt"            # no separator between the accent and the key
-        open(os.path.join(d, name), "w").close()
+        _wr(os.path.join(d, name), "")
         subprocess.run(g + ["add", "-A"], check=True)
         subprocess.run(g + ["commit", "-q", "-m", "x"], check=True)
         got = list(keys.scan_text_lines(keys.history_lines(d), set()))

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- README: a plainer opening for anyone looking after one Linux server, a one-minute "try it first" demo, and
+  two claims made exact ("what should I inspect", no unmeasured "catches most").
+- Every file the tools open is now closed explicitly (no ResourceWarnings in the tests).
+
 ## [0.1.0] - unreleased
 First public slice of Hearthwatch.
 - `check_repo`: check a repo before installing it, without running it (rules adapted from RepoBeagle).

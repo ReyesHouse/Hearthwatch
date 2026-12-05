@@ -1,22 +1,37 @@
 # Hearthwatch
 
-A watchman for **one Linux server where AI agents live**: bots, companions and coding agents that install
-things and change code by themselves. Small, readable, standard-library Python. It **only reports**: it
-never blocks, deletes or "fixes" anything, so it can't take your server down.
+Hearthwatch helps you look after a single Linux server. It flags suspicious patterns in code before you
+install it, helps you check whether a reported package version was present at your last scan, and looks for
+keys you still use in git history. It includes extra checks for hidden instructions aimed at AI coding agents.
+You decide what to do with each finding: it **only reports**, and never blocks, deletes or "fixes" anything.
+Small, readable, standard-library Python.
 
 This is the first public slice, three tools that work on their own:
 
 | Tool | Answers | Run it |
 |---|---|---|
-| `check_repo` | *Is this repo safe to install?* (before you install it) | `python3 -m hearthwatch.check_repo <https-url or folder>` |
-| `scan` | *Is anything I already run malware, or badly vulnerable?* | `python3 -m hearthwatch.scan scan` |
+| `check_repo` | *What should I inspect before installing this repo?* | `python3 -m hearthwatch.check_repo <https-url or folder>` |
+| `scan` | *Was a reported package version on my server at the last scan? Is anything I run badly vulnerable?* | `python3 -m hearthwatch.scan scan` |
 | `keys` | *Did a key I'm using right now leak into git history?* | `python3 -m hearthwatch.keys` |
 
 A bigger guard (phone alerts, a fire drill) comes next. See **Roadmap**.
 
+## Try it first (one minute, nothing to set up)
+
+```sh
+git clone https://github.com/ReyesHouse/Hearthwatch.git
+cd Hearthwatch
+python3 -m hearthwatch.check_repo .
+```
+
+**Expect RED on this demo.** Hearthwatch's own tests are full of examples of the tricks it flags. Look at the
+reported file names and line numbers to see what triggered each finding (add `--show-text` to see the lines
+themselves). That is how you read a finding on any repo.
+
 ## Who it's for
 
-People running a VPS or homelab with AI agents on it, with no security team. Big security tools are built
+Anyone looking after one Linux server (a small website, a VPS, a homelab) with no security team, and
+especially servers where AI agents install things and change code by themselves. Big security tools are built
 for companies. This one is built for one person and one server, and tells you plainly what it can't see.
 
 ## Install
@@ -61,7 +76,7 @@ reading a secret near a network call, GitHub workflow tricks, programs hiding be
 | 4 | INCOMPLETE | Something couldn't be read. Treat it like RED. |
 
 **Tip for agent setups:** make it a rule that your agents run `check_repo` before installing anything new, and
-stop on RED **and on INCOMPLETE or error**. That one habit catches most "paste this line" attacks.
+stop on RED **and on INCOMPLETE or error**. That one habit stops the known "paste this line" tricks it has rules for.
 
 By default it prints only the rule, file and line, **never text from the repo**: an agent reading the output would
 otherwise read the very injection it caught. A person can add `--show-text` to see the lines.

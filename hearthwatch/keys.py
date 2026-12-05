@@ -42,6 +42,16 @@ RX = {k: re.compile(v) for k, v in PATTERNS.items()}
 TOKEN = re.compile(r"[A-Za-z0-9_\-/+:]{20,200}")
 
 
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _read_text(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
 def fp(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()[:12]
 
@@ -57,7 +67,7 @@ def live_fingerprints() -> tuple[set, list]:
             if not os.path.isfile(f) or re.search(r"\.bak|\.pre[-_.]|\.orig$|~$", os.path.basename(f)):
                 continue      # old backup copies are not "in use"
             try:
-                text = open(f, encoding="utf-8", errors="replace").read()
+                text = _read_text(f)
             except OSError as exc:
                 errs.append(f"live secret file unreadable: {f} ({type(exc).__name__})")
                 continue
@@ -156,33 +166,36 @@ def history_lines(repo: str):
                                          f"--format={mark} %h%n%B%n{mark}-END",
                                          "--no-ext-diff", "--no-textconv"],
                          stdout=subprocess.PIPE, text=True, errors="replace", env=_git_env())
-    commit = path = ""
-    state = "header"                                # header | message | hunk
-    for raw in p.stdout:
-        line = raw.rstrip("\n")
-        if line.startswith(mark + " "):
-            commit, state, path = line[len(mark) + 1:], "message", ""
-        elif state == "message":
-            if line == mark + "-END":
-                state = "header"
-            elif line:
-                yield {"repo": repo, "commit": commit, "file": "(commit message)"}, line
-        elif line.startswith("diff --git "):
-            state, path = "header", ""
-            raw = line[11:]
-            names = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda m: _unquote(m.group(1)), raw)
-            spaced = "".join(c if c.isascii() else " " for c in names)
-            for text in dict.fromkeys([raw, names, spaced]):          # every spelling of the name, once each
-                yield {"repo": repo, "commit": commit, "file": "(a file name)"}, text
-        elif state == "header" and line.startswith("+++ "):
-            path = _patch_path(line).split("\t")[0]
-            if path:
-                for text in dict.fromkeys([path, "".join(c if c.isascii() else " " for c in path)]):
-                    yield {"repo": repo, "commit": commit, "file": "(a file name)"}, text   # a key can hide in a name
-        elif line.startswith("@@"):
-            state = "hunk"
-        elif state == "hunk" and line.startswith("+"):
-            yield {"repo": repo, "commit": commit, "file": path}, line[1:]
+    try:
+        commit = path = ""
+        state = "header"                                # header | message | hunk
+        for raw in p.stdout:
+            line = raw.rstrip("\n")
+            if line.startswith(mark + " "):
+                commit, state, path = line[len(mark) + 1:], "message", ""
+            elif state == "message":
+                if line == mark + "-END":
+                    state = "header"
+                elif line:
+                    yield {"repo": repo, "commit": commit, "file": "(commit message)"}, line
+            elif line.startswith("diff --git "):
+                state, path = "header", ""
+                raw = line[11:]
+                names = re.sub(r'"((?:[^"\\]|\\.)*)"', lambda m: _unquote(m.group(1)), raw)
+                spaced = "".join(c if c.isascii() else " " for c in names)
+                for text in dict.fromkeys([raw, names, spaced]):          # every spelling of the name, once each
+                    yield {"repo": repo, "commit": commit, "file": "(a file name)"}, text
+            elif state == "header" and line.startswith("+++ "):
+                path = _patch_path(line).split("\t")[0]
+                if path:
+                    for text in dict.fromkeys([path, "".join(c if c.isascii() else " " for c in path)]):
+                        yield {"repo": repo, "commit": commit, "file": "(a file name)"}, text   # a key can hide in a name
+            elif line.startswith("@@"):
+                state = "hunk"
+            elif state == "hunk" and line.startswith("+"):
+                yield {"repo": repo, "commit": commit, "file": path}, line[1:]
+    finally:
+        p.stdout.close()      # also when the caller stops reading early
     p.wait()
     if p.returncode != 0:
         raise RuntimeError(f"git log exited {p.returncode} in {repo}")
@@ -190,7 +203,7 @@ def history_lines(repo: str):
 
 def allowed() -> dict:
     try:
-        return {a["fp"]: a for a in json.load(open(ALLOW, encoding="utf-8"))}
+        return {a["fp"]: a for a in _read_json(ALLOW)}
     except (FileNotFoundError, ValueError):
         return {}
 

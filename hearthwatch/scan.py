@@ -59,6 +59,11 @@ RUNTIME = re.compile(r"(^|/)(python[0-9.]*|node|nodejs|bun|deno|npm|npx|pnpm|yar
 
 # ---------------------------------------------------------------- where things run
 
+
+def _load_json_file(fh):
+    with fh:
+        return json.load(fh)
+
 def run(cmd: list[str]) -> str:
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
     if r.returncode != 0:
@@ -317,7 +322,7 @@ def read_node_root(root: str) -> tuple[list[tuple[str, str]], str]:
             break
     else:
         return [], ""
-    data = json.load(open(f, encoding="utf-8"))
+    data = _load_json_file(open(f, encoding="utf-8"))
     out = []
     pk = data.get("packages")
     if isinstance(pk, dict):                                   # lockfile v2 / v3
