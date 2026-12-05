@@ -1,0 +1,196 @@
+# Hearthwatch
+
+A watchman for **one Linux server where AI agents live**: bots, companions and coding agents that install
+things and change code by themselves. Small, readable, standard-library Python. It **only reports**: it
+never blocks, deletes or "fixes" anything, so it can't take your server down.
+
+This is the first public slice, three tools that work on their own:
+
+| Tool | Answers | Run it |
+|---|---|---|
+| `check_repo` | *Is this repo safe to install?* (before you install it) | `python3 -m hearthwatch.check_repo <https-url or folder>` |
+| `scan` | *Is anything I already run malware, or badly vulnerable?* | `python3 -m hearthwatch.scan scan` |
+| `keys` | *Did a key I'm using right now leak into git history?* | `python3 -m hearthwatch.keys` |
+
+A bigger guard (phone alerts, a fire drill) comes next. See **Roadmap**.
+
+## Who it's for
+
+People running a VPS or homelab with AI agents on it, with no security team. Big security tools are built
+for companies. This one is built for one person and one server, and tells you plainly what it can't see.
+
+## Install
+
+Needs Linux, Python 3.10+ and a recent `git` (tested with 2.53). No packages to install.
+
+```sh
+git clone https://github.com/ReyesHouse/Hearthwatch.git /opt/hearthwatch
+sudo useradd --system --no-create-home hearthwatch-scan   # runs check_repo and scan
+sudo useradd --system --no-create-home hearthwatch-keys   # runs keys; give it READ access to the repos you list
+sudo mkdir -p /etc/hearthwatch && sudo cp /opt/hearthwatch/config.example.json /etc/hearthwatch/config.json
+sudo install -d -m 0700 -o hearthwatch-scan /var/lib/hearthwatch-scan     # scan's private state
+sudo install -d -m 0700 -o hearthwatch-keys /var/lib/hearthwatch-keys     # keys' private reports
+```
+
+Run `scan hit` as `hearthwatch-scan` too: the state folder is private on purpose.
+
+Edit `/etc/hearthwatch/config.json`. Every key is optional. A missing file means defaults, and a broken file
+stops the tool with an error (it never runs half-configured).
+
+## 1. `check_repo`: check before you install
+
+```sh
+cd /opt/hearthwatch
+sudo -u hearthwatch-scan python3 -m hearthwatch.check_repo https://github.com/someone/some-tool
+```
+
+It **never runs the repo**. A link is cloned with no checkout (depth 1, hooks off, no submodules, no LFS, no
+credentials, https on port 443 only, allowlisted hosts) and every file is read straight out of git objects.
+Memory, CPU, file size and time are capped.
+
+It looks for: hidden instructions aimed at AI agents (prompt injection, invisible or right-to-left unicode),
+download-and-run (`curl ... | sh`), decode-and-run (`eval(atob(...))`), install hooks, MCP tool poisoning,
+reading a secret near a network call, GitHub workflow tricks, programs hiding behind text extensions.
+
+| Exit | Verdict | Meaning |
+|---|---|---|
+| 0 | GREEN | No known trick found. Not a promise. |
+| 1 | YELLOW | Normal for many honest repos (install scripts, workflows). **Any HIGH finding: have a person look.** |
+| 2 | RED | Stop. Have a person look before installing. |
+| 3 | error | It couldn't run (bad link, git missing...). |
+| 4 | INCOMPLETE | Something couldn't be read. Treat it like RED. |
+
+**Tip for agent setups:** make it a rule that your agents run `check_repo` before installing anything new, and
+stop on RED **and on INCOMPLETE or error**. That one habit catches most "paste this line" attacks.
+
+By default it prints only the rule, file and line, **never text from the repo**: an agent reading the output would
+otherwise read the very injection it caught. A person can add `--show-text` to see the lines.
+
+**Your own repos** will often show findings (a security tool's tests are full of tricks; this repo itself
+scans **RED** for exactly that reason). Mark reviewed findings as known-okay in the allowlist: each entry is
+bound to the file's sha256, so if the file changes, the finding counts again.
+
+```json
+[{"file": "tests/test_x.py", "rule": "download-and-run", "sha256": "<sha256 of the file>",
+  "reason": "test sample", "review": "2027-06-01"}]
+```
+
+## 2. `scan`: the package watch
+
+```sh
+sudo -u hearthwatch-scan python3 -m hearthwatch.scan scan      # inventory + OSV lookup
+sudo -u hearthwatch-scan python3 -m hearthwatch.scan hit somepackage 1.2.3   # were we hit?
+```
+
+1. **Inventory of what actually runs.** It asks systemd which services are running, follows them to their
+   Python venvs (and `PYTHONPATH` folders) and Node projects, and reads installed packages **as text**
+   (`dist-info/METADATA`, `node_modules/.package-lock.json`, `/var/lib/dpkg/status`). It never runs
+   `pip list` or imports anything, because a malicious `.pth` file runs on Python startup.
+2. **OSV.dev lookup** for PyPI and npm: only names and versions leave the machine. `MAL-` advisories are
+   malware; CRITICAL/HIGH are flagged; a package that went **backwards** since the last scan is flagged too.
+3. **`hit`**: when you read about a compromised package, ask *were we hit?* You get YES (where), NO (not in
+   the inventory as of <time>), or UNKNOWN (the inventory is incomplete or missing). UNKNOWN is never NO.
+   A running Python/Node service whose packages can't be traced, or a folder it can't read, makes the
+   inventory incomplete. Folders that are unreadable on purpose go in `scan.accepted_unreadable`: they are
+   named in every report instead.
+4. **Honest grades:** an advisory whose severity can't be read is shown as *severity unknown*, never as minor.
+   A short answer from OSV is an error, not "clean".
+
+Writes `inventory.json`, `findings.json` and a readable `report.md` to `state_dir`. Run it daily, for example
+with a systemd timer:
+
+```ini
+# /etc/systemd/system/hearthwatch-scan.service
+[Service]
+Type=oneshot
+User=hearthwatch-scan
+WorkingDirectory=/opt/hearthwatch
+ExecStart=/usr/bin/python3 -m hearthwatch.scan scan
+StateDirectory=hearthwatch-scan
+StateDirectoryMode=0700
+ProtectSystem=strict
+NoNewPrivileges=yes
+# /etc/systemd/system/hearthwatch-scan.timer
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+## 3. `keys`: the leaked-key search
+
+```sh
+sudo -u hearthwatch-keys python3 -m hearthwatch.keys   # a dedicated user with READ access to the repos (not root)
+```
+
+Reads the locally reachable history of the repos in `keys.repos` for key-shaped strings, and fingerprints the keys in your
+`keys.live_secret_files`. If a string in history has the **same fingerprint as a key you're using now**, it
+counts in `live_keys_in_history`. **Anything above 0 means a live key is in git history: rotate it.** The
+report holds the key type and a fingerprint, **never the key**. It exits **4 (incomplete)** if a repo or a
+live secret file couldn't be read, and git is run so a repo's own settings can't make it run anything. `details.json` is written 0600; mark reviewed
+test keys as known-okay in `keys.allowlist` (`[{"fp", "reason", "review"}]`).
+
+## What it does NOT catch (read this)
+
+- Attacks nobody has reported yet. OSV and the check rules only know known tricks.
+- OS packages are inventoried for `hit` but not yet checked against advisories.
+- Anything you `exclude`, repos you don't list, and other machines.
+- A determined attacker who already has root: they can change anything, including this tool. Keep a copy
+  of its reports somewhere else.
+- GREEN never means "safe". It means "no known trick found".
+
+### Known limits of 0.1 (honest list, from eight outside review rounds)
+
+Before release an outside model reviewed this code eight times, each round hunting for any way a check could report
+GREEN, NO or complete while wrong. Each round's findings were fixed and tested (97 tests). The last rounds were finding
+ever rarer corners (an unusual `node` option, a key glued to an accented letter in a file name), so more will exist.
+When a check cannot be sure, it is built to say UNKNOWN or INCOMPLETE rather than guess; please report any case where
+it does not.
+
+
+- `check_repo`: binary files are not read as text (programs hidden behind text extensions are still flagged);
+  `.git`, `node_modules` and `__pycache__` folders are skipped in local-folder mode; linked files and folders are
+  named, not followed; on non-Linux systems local folders are read by path, without the Linux directory-handle
+  protection. File names are shown escaped and truncated, but a hostile name can still be odd prose. Treat all
+  output as data.
+- `scan`: Node packages come from the lockfile, so aliased or linked packages and a stale lockfile can mislead;
+  services started through opaque wrapper scripts can't be traced (traceable runtimes that can't be resolved are
+  reported), and a `PYTHONPATH` set in an `EnvironmentFile` is not read. OSV severity is read from the GitHub label
+  only, so other advisories show as *severity unknown*; "fixed in" lists candidate versions from all advisories for
+  a package; version comparison for downgrades is numeric, so pre-releases can be misordered. Package names and
+  versions are sent to OSV.dev: list secret internal package names in `scan.osv_skip`. Package names and paths in
+  reports come from files on disk; control characters are removed, but treat them as data. The three state files
+  are written one after another; `findings.json` carries `inventory_at`, so a reader can check they belong together.
+- `keys`: reads the locally reachable history (every patch from the first commit, binary-marked files as text,
+  file names and commit messages); changes that exist only inside merge commits and private-key bodies (only the
+  header is matched) are not covered. A shallow or partial
+  clone, a grafts file or a failed check is reported as incomplete. It ignores system and global git settings and
+  turns off every network protocol, signature checks, pagers and replace refs, but it still reads each repo's own
+  `.git/config`: only point it at repos you trust.
+
+## Roadmap
+
+1. **The guard**: a scheduled sweep of the server that sends a phone alert when something breaks or looks
+   planted, and an "all clear" when it's fixed, plus a fire drill to prove the checks work.
+2. **A Claude Code plugin** that runs `check_repo` automatically before an agent installs something.
+3. **A skill** that teaches an agent the method: survey, plan, build, check, drill.
+
+## Safety design, in one breath
+
+Alert-only. Unprivileged users. Nothing scanned is executed. Network use is OSV.dev and the git host you
+asked for. Reports name the machine and what they don't cover. Every check has a test that forces it red.
+
+## Credits
+
+- Detection rules in `check_repo` adapted from [RepoBeagle](https://github.com/javierbits/repobeagle)
+  (Apache-2.0), pinned to commit 581e01e976. See `NOTICE`.
+- Package-watch ideas from SolanceLab's [stack-guard](https://github.com/SolanceLab/stack-guard)
+  (ideas only, no code). Stack-guard guards your Claude Code workbench; Hearthwatch guards the server around
+  the clock. They complement each other.
+- Vulnerability data from [OSV.dev](https://osv.dev).
+
+## License
+
+Apache License 2.0. See `LICENSE` and `NOTICE`.

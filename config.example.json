@@ -1,0 +1,35 @@
+{
+  "machine": "my-server",
+  "timezone": "UTC",
+  "check_repo": {
+    "allowed_hosts": [
+      "github.com",
+      "gitlab.com",
+      "codeberg.org",
+      "bitbucket.org"
+    ],
+    "allowlist": "/etc/hearthwatch/repo-allow.json"
+  },
+  "scan": {
+    "state_dir": "/var/lib/hearthwatch-scan",
+    "dpkg_status": "/var/lib/dpkg/status",
+    "exclude": [],
+    "extra_node_roots": [],
+    "system_python_dirs": [
+      "/usr/local/lib/python3*/dist-packages"
+    ],
+    "accepted_unreadable": [],
+    "osv_skip": [],
+    "report_mode": "600"
+  },
+  "keys": {
+    "repos": [
+      "/srv/example-app"
+    ],
+    "live_secret_files": [
+      "/srv/example-app/.env"
+    ],
+    "out_dir": "/var/lib/hearthwatch-keys",
+    "allowlist": "/etc/hearthwatch/keys-allow.json"
+  }
+}

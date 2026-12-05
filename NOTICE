@@ -1,0 +1,17 @@
+Hearthwatch's check_repo.py contains detection rules (regular expressions and their severity logic)
+adapted from RepoBeagle:
+
+  RepoBeagle  https://github.com/javierbits/repobeagle
+  Copyright 2026 javierbits
+  Licensed under the Apache License, Version 2.0  https://www.apache.org/licenses/LICENSE-2.0
+  Source pinned to commit 581e01e976 (v1.201.1).
+
+Changes by Hearthwatch: a standard-library-only subset was ported (install hooks, download-and-run,
+decode-and-run, hidden Unicode, agent prompt injection, MCP/tool manifests and tool poisoning,
+read-secret-then-send, GitHub workflow tricks, program-behind-text-extension). Fetching was redesigned
+(no checkout; files read from git objects). No RepoBeagle code is executed. Credit also to
+SolanceLab's stack-guard (https://github.com/SolanceLab/stack-guard) for the package-watch ideas
+(ideas only, no code copied).
+
+RepoBeagle and Hearthwatch are both licensed under the Apache License 2.0; the full license text is in
+LICENSE and applies to the adapted rules as well.
