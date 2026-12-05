@@ -204,6 +204,11 @@ it does not.
 Alert-only. Unprivileged users. Nothing scanned is executed. Network use is OSV.dev and the git host you
 asked for. Reports name the machine and what they don't cover. Every check has a test that forces it red.
 
+## Contributing and reporting bugs
+
+Bug reports and small fixes are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). If you found a way to trick
+Hearthwatch, please report it privately: see [SECURITY.md](SECURITY.md).
+
 ## Credits
 
 - Detection rules in `check_repo` adapted from [RepoBeagle](https://github.com/javierbits/repobeagle)
