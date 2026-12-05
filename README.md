@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/banner.jpg" alt="A warm room on a stormy night: a small server with a green light on the desk, a lighthouse beam through the rainy window" width="100%"></p>
+
 # Hearthwatch
 
 Hearthwatch helps you look after a single Linux server. It flags suspicious patterns in code before you
