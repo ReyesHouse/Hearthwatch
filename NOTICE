@@ -9,9 +9,8 @@ adapted from RepoBeagle:
 Changes by Hearthwatch: a standard-library-only subset was ported (install hooks, download-and-run,
 decode-and-run, hidden Unicode, agent prompt injection, MCP/tool manifests and tool poisoning,
 read-secret-then-send, GitHub workflow tricks, program-behind-text-extension). Fetching was redesigned
-(no checkout; files read from git objects). No RepoBeagle code is executed. Credit also to
-SolanceLab's stack-guard (https://github.com/SolanceLab/stack-guard) for the package-watch ideas
-(ideas only, no code copied).
+(no checkout; files read from git objects). No RepoBeagle code is executed. Thank you to
+SolanceLab's stack-guard (https://github.com/SolanceLab/stack-guard) for the ideas.
 
 RepoBeagle and Hearthwatch are both licensed under the Apache License 2.0; the full license text is in
 LICENSE and applies to the adapted rules as well.

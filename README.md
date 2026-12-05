@@ -201,9 +201,7 @@ asked for. Reports name the machine and what they don't cover. Every check has a
 
 - Detection rules in `check_repo` adapted from [RepoBeagle](https://github.com/javierbits/repobeagle)
   (Apache-2.0), pinned to commit 581e01e976. See `NOTICE`.
-- Package-watch ideas from SolanceLab's [stack-guard](https://github.com/SolanceLab/stack-guard)
-  (ideas only, no code). Stack-guard guards your Claude Code workbench; Hearthwatch guards the server around
-  the clock. They complement each other.
+- Thank you to SolanceLab's [stack-guard](https://github.com/SolanceLab/stack-guard) for the ideas.
 - Vulnerability data from [OSV.dev](https://osv.dev).
 
 ## License
