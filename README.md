@@ -30,31 +30,7 @@ themselves). That is how you read a finding on any repo.
 
 ## How it works
 
-```mermaid
-flowchart TD
-    subgraph before["1. Before you install: check_repo"]
-        A["A repo link or a folder"] --> CR["check_repo<br/>reads every file as text<br/>runs nothing"]
-        CR --> V{"Verdict"}
-        V -->|GREEN| G["No known trick found"]
-        V -->|YELLOW| Y["Read the findings"]
-        V -->|"RED or INCOMPLETE"| R["Stop: a person looks first"]
-    end
-    subgraph daily["2. Every day on your server: scan"]
-        S["Services that are running"] --> SC["scan<br/>reads package lists as text"]
-        SC --> INV[("Inventory of what is installed")]
-        INV --> OSV["OSV.dev<br/>known malware and security holes"]
-        OSV --> REP["Report: malware, serious holes,<br/>packages that went backwards"]
-        INV --> HIT["scan hit NAME VERSION<br/>YES / NO / UNKNOWN"]
-    end
-    subgraph hist["3. Your git history: keys"]
-        GR["Repos you list"] --> K["keys<br/>reads every commit"]
-        LIVE["Keys you use today<br/>only fingerprints are kept"] --> K
-        K --> KR["Report: live keys found in history<br/>never the key itself"]
-    end
-```
-
-Every tool only reads and reports. When something can't be read, the answer is UNKNOWN or INCOMPLETE,
-never a guess.
+<p align="center"><img src="docs/how-it-works.svg" alt="How Hearthwatch works: check_repo before you install, scan every day on your server, keys over your git history" width="560"></p>
 
 ## Who it's for
 
