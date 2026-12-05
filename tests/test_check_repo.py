@@ -291,5 +291,35 @@ class TestHighStops(unittest.TestCase):
         self.assertTrue(any(f["rule"] == "agent-injection" and f["sev"] == "critical" for f in out), out)
 
 
+class TestChunkedRead(unittest.TestCase):
+    def test_many_files_read_in_bundles_and_all_arrive(self):
+        import subprocess
+        import tempfile
+        d = tempfile.mkdtemp()
+        subprocess.run(["git", "init", "-q", d], check=True)
+        for i in range(40):
+            with open(os.path.join(d, f"f{i}.txt"), "w", encoding="utf-8") as fh:
+                fh.write(("line %d\n" % i) * 2000)
+        g = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", d]
+        subprocess.run(g + ["add", "-A"], check=True)
+        subprocess.run(g + ["commit", "-q", "-m", "x"], check=True)
+        old = cr.CHUNK_BYTES
+        cr.CHUNK_BYTES = 50_000                  # force many small bundles
+        calls = []
+        real = cr._cat_batch
+        def spy(*a):
+            calls.append(len(a[3]))
+            return real(*a)
+        try:
+            cr._cat_batch = spy
+            got = list(cr.files_from_git(os.path.join(d, ".git"), dict(os.environ)))
+        finally:
+            cr.CHUNK_BYTES = old
+            cr._cat_batch = real
+        self.assertEqual(len([1 for p, data, note in got if data is not None]), 40)
+        self.assertGreater(len(calls), 5)
+        self.assertTrue(all(data.startswith(b"line ") for p, data, note in got if data is not None))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- `check_repo`: fixes a memory problem introduced in 0.1.2. Link mode read every file of a repo into memory at
+  once, so a small, highly compressible hostile repo could exhaust memory (3.7 MB repo: 1.6 GB). Files are now
+  read in bundles of at most 16 MB (same repo: 67 MB). Thanks to the reviewer who reported it.
+
 ## 0.1.2
 
 - `check_repo`: a HIGH finding (a program disguised as text, download-and-run, decode-and-run, tool poisoning and

@@ -290,7 +290,7 @@ def files_from_git(gitdir: str, env: dict):
         meta, path = e.split(b"\t", 1)
         mode, typ, sha = meta.split(b" ")
         parsed.append((mode, typ, sha, path))
-    blobs = [sha for mode, typ, sha, _ in parsed if typ == b"blob" and mode != b"120000"]
+    blobs = list(dict.fromkeys(sha for mode, typ, sha, _ in parsed if typ == b"blob" and mode != b"120000"))
     sizes = {}
     if blobs:
         chk = subprocess.run(["git", "--git-dir", gitdir, "cat-file", "--batch-check"], input=b"\n".join(blobs) + b"\n",
@@ -299,45 +299,60 @@ def files_from_git(gitdir: str, env: dict):
             parts = line.split(b" ")
             if len(parts) == 3:
                 sizes[parts[0]] = int(parts[2])
-    want = [s for s in dict.fromkeys(blobs) if sizes.get(s, MAX_FILE + 1) <= MAX_FILE]
-    contents = {}
-    if want:
-        cat = subprocess.Popen(["git", "--git-dir", gitdir, "cat-file", "--batch"], stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, env=env, preexec_fn=lim)
-        try:
-            out, _ = cat.communicate(b"\n".join(want) + b"\n", timeout=300)
-        finally:
-            if cat.poll() is None:
-                cat.kill()
-        if cat.returncode != 0:
-            raise RuntimeError(f"git cat-file exited {cat.returncode}")
-        pos = 0
-        while pos < len(out):
-            nl = out.index(b"\n", pos)
-            head = out[pos:nl].split(b" ")
-            if len(head) != 3:
-                raise RuntimeError("git cat-file gave an unexpected answer")
-            n = int(head[2])
-            contents[head[0]] = out[nl + 1:nl + 1 + n]
-            pos = nl + 1 + n + 1
-    for mode, typ, sha, path in parsed:
-        p = path.decode("utf-8", errors="surrogateescape")   # lossless: two byte-different names stay different
-        if typ != b"blob":
-            yield p, None, "submodule (not followed, not read)" if typ == b"commit" else f"skipped: {typ.decode()}"
-            continue
-        if mode == b"120000":
-            yield p, None, "symlink (not followed)"
-            continue
-        if sha not in sizes:
-            yield p, None, "skipped: could not read its size"
-            continue
-        if sizes[sha] > MAX_FILE:
-            yield p, None, f"skipped: {sizes[sha]} bytes"
-            continue
-        if sha not in contents:
-            yield p, None, "skipped: content not returned"
-            continue
-        yield p, contents[sha], None
+    # read contents in bundles of at most CHUNK_BYTES, hand them over, then forget them: memory stays flat
+    pending, need, total = [], [], 0
+    for item in parsed + [None]:
+        if item is not None:
+            mode, typ, sha, _ = item
+            if typ == b"blob" and mode != b"120000" and sizes.get(sha, MAX_FILE + 1) <= MAX_FILE and sha not in need:
+                need.append(sha)
+                total += sizes[sha]
+            pending.append(item)
+            if total < CHUNK_BYTES and len(need) < CHUNK_FILES:
+                continue
+        contents = _cat_batch(gitdir, env, lim, need) if need else {}
+        for mode, typ, sha, path in pending:
+            p = path.decode("utf-8", errors="surrogateescape")   # lossless: two byte-different names stay different
+            if typ != b"blob":
+                yield p, None, "submodule (not followed, not read)" if typ == b"commit" else f"skipped: {typ.decode()}"
+            elif mode == b"120000":
+                yield p, None, "symlink (not followed)"
+            elif sha not in sizes:
+                yield p, None, "skipped: could not read its size"
+            elif sizes[sha] > MAX_FILE:
+                yield p, None, f"skipped: {sizes[sha]} bytes"
+            elif sha not in contents:
+                yield p, None, "skipped: content not returned"
+            else:
+                yield p, contents[sha], None
+        pending, need, total, contents = [], [], 0, None
+
+
+CHUNK_BYTES = 16 * 1024 * 1024
+CHUNK_FILES = 2000
+
+
+def _cat_batch(gitdir: str, env: dict, lim, shas: list) -> dict:
+    """Contents of up to CHUNK_BYTES worth of blobs, from one `git cat-file --batch` run."""
+    cat = subprocess.Popen(["git", "--git-dir", gitdir, "cat-file", "--batch"], stdin=subprocess.PIPE,
+                           stdout=subprocess.PIPE, env=env, preexec_fn=lim)
+    try:
+        out, _ = cat.communicate(b"\n".join(shas) + b"\n", timeout=300)
+    finally:
+        if cat.poll() is None:
+            cat.kill()
+    if cat.returncode != 0:
+        raise RuntimeError(f"git cat-file exited {cat.returncode}")
+    contents, pos = {}, 0
+    while pos < len(out):
+        nl = out.index(b"\n", pos)
+        head = out[pos:nl].split(b" ")
+        if len(head) != 3:
+            raise RuntimeError("git cat-file gave an unexpected answer")
+        n = int(head[2])
+        contents[head[0]] = out[nl + 1:nl + 1 + n]
+        pos = nl + 1 + n + 1
+    return contents
 
 
 def files_from_folder(root: str):
