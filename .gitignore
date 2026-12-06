@@ -5,3 +5,6 @@ __pycache__/
 config.json
 *-allow.json
 state/
+build/
+dist/
+*.egg-info/

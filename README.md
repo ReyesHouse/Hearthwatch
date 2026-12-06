@@ -21,6 +21,25 @@ services and package list, so it is for Linux servers only. All three need Pytho
 Using an AI coding agent? Hearthwatch plugs into **Claude Code, Codex and Gemini** so the agent checks before
 it installs. See **Use it from your coding AI** below.
 
+## Install (one command)
+
+```sh
+pip install "git+https://github.com/ReyesHouse/Hearthwatch@v0.3.0"
+```
+
+(`py -3 -m pip install ...` on Windows.) That gives you three commands:
+
+| Command | Does |
+|---|---|
+| `hearthwatch-check <link or folder>` | check before you install |
+| `hearthwatch-keys` | look for your live keys in git history |
+| `hearthwatch-scan scan` | package watch (Linux servers) |
+
+Run them from **outside** the folder you are checking (`hearthwatch-check C:\Downloads\some-repo`, not
+`cd some-repo` first): a planted file in that folder could otherwise run before the check does. No other
+packages are pulled in: Hearthwatch uses only Python's standard library. Use it alongside your
+normal antivirus, not instead of it: it catches known tricks in code, not every kind of malware.
+
 ## Try it first (one minute, nothing to set up)
 
 **Windows** (PowerShell or Command Prompt):
@@ -77,7 +96,7 @@ Works on **Linux, Windows and macOS** for `check_repo` (links and folders) and `
 notes: the whole-job time limit and the memory and process limits apply on Linux and macOS, not on
 Windows, and macOS is tested less. The package watch (`scan`) and the server setup below are Linux only.
 
-## Install
+## Setup from a clone (settings, and Linux servers)
 
 **On your own computer (Windows, macOS, Linux):** clone it and run `check_repo` as shown above. Nothing to
 install. To use the key search, make a settings file listing your repos and the files that hold your live keys,

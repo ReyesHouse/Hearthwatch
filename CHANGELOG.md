@@ -1,6 +1,16 @@
 # Changelog
 
 
+
+## 0.3.0 (2026-12-06)
+
+- One-command install: `pip install "git+https://github.com/ReyesHouse/Hearthwatch@v0.3.0"` adds
+  `hearthwatch-check`, `hearthwatch-keys` and `hearthwatch-scan`. No dependencies.
+- Run the installed commands from outside the folder you are checking (an installed command is not
+  isolated: PYTHONPATH or a same-named program in the current folder could run first). Inside it, use
+  `python3 -I hw_check.py`.
+- README: install section, and a plain note to use it alongside an antivirus, not instead of one.
+
 ## 0.2.1 (2026-12-06)
 
 - README rewritten for everyone: which tools run on Windows, macOS and Linux, and "Try it first" for Windows.

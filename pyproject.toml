@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]   # PEP 639 license metadata
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hearthwatch"
+version = "0.3.0"
+description = "Check code before you install it, find live keys in git history, and watch a Linux server's packages. Reports only; never blocks or deletes."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Hearthwatch" }]
+keywords = ["security", "supply-chain", "prompt-injection", "pre-install", "secrets", "agents"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Topic :: Security",
+  "Environment :: Console",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/ReyesHouse/Hearthwatch"
+Issues = "https://github.com/ReyesHouse/Hearthwatch/issues"
+Changelog = "https://github.com/ReyesHouse/Hearthwatch/blob/main/CHANGELOG.md"
+
+[project.scripts]
+hearthwatch-check = "hearthwatch.cli:check"
+hearthwatch-keys = "hearthwatch.cli:keys"
+hearthwatch-scan = "hearthwatch.cli:scan"
+
+[tool.setuptools]
+packages = ["hearthwatch"]
