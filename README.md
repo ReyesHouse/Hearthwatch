@@ -40,6 +40,28 @@ Anyone looking after one Linux server (a small website, a VPS, a homelab) with n
 especially servers where AI agents install things and change code by themselves. Big security tools are built
 for companies. This one is built for one person and one server, and tells you plainly what it can't see.
 
+## Use it from your coding AI (Claude Code, Codex, Gemini)
+
+Hearthwatch's pre-install check works the same way in all three. Each AI gets one short instruction:
+before installing anything new from the internet, run `check_repo`; stop on RED or INCOMPLETE and tell you.
+
+- **Claude Code** (plugin, one step):
+
+  ```
+  /plugin install hearthwatch --marketplace ReyesHouse/Hearthwatch
+  ```
+
+  It adds a `check` skill (`/hearthwatch:check`). It is an instruction, not a hook: it does not slow down
+  your other commands.
+- **Gemini CLI** (extension): `gemini extensions install https://github.com/ReyesHouse/Hearthwatch`
+  (it loads `GEMINI.md`).
+- **Codex** (and any agent that reads `AGENTS.md`): clone Hearthwatch, then copy the text of
+  [`AGENTS.md`](AGENTS.md) into your project's `AGENTS.md` or your global `~/.codex/AGENTS.md`.
+
+Works on **Linux, Windows and macOS** for `check_repo` (links and folders) and `keys`. Windows and macOS
+notes: the whole-job time limit and the memory and process limits apply on Linux and macOS, not on
+Windows, and macOS is tested less. The package watch (`scan`) and the server setup below are Linux only.
+
 ## Install
 
 Needs Linux, Python 3.10+ and a recent `git` (tested with 2.53). No packages to install.

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (2026-12-06)
+
+- Plugin for Claude Code (`/plugin install hearthwatch --marketplace ReyesHouse/Hearthwatch`), adding a
+  `check` skill that runs `check_repo` before installs and stops on RED/INCOMPLETE.
+- The same instruction for Gemini CLI (extension, `GEMINI.md`) and Codex (`AGENTS.md`).
+- Windows: link checks failed because the clean git environment dropped `SYSTEMROOT` (Windows networking
+  needs it). It is now kept on Windows only, with no credentials or git settings carried over. The check
+  failed safe (ERROR, never a false GREEN).
+
 ## 0.1.3
 
 - `check_repo`: fixes a memory problem introduced in 0.1.2. Link mode read every file of a repo into memory at

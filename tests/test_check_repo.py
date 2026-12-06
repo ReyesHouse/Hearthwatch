@@ -157,7 +157,7 @@ class TestFetchSafety(unittest.TestCase):
     def test_clone_never_checks_out_or_runs_hooks(self):
         c = cr.clone_cmd("https://github.com/x/y", "/tmp/d")
         s = " ".join(c)
-        for need in ("--no-checkout", "--depth 1", "--no-recurse-submodules", "core.hooksPath=/dev/null",
+        for need in ("--no-checkout", "--depth 1", "--no-recurse-submodules", f"core.hooksPath={os.devnull}",
                      "filter.lfs.smudge=", "protocol.file.allow=never", "credential.helper=", "protocol.allow=never",
                      "protocol.https.allow=always", "fetch.fsckObjects=true", "--template="):
             self.assertIn(need, s)
@@ -312,7 +312,7 @@ class TestChunkedRead(unittest.TestCase):
             return real(*a)
         try:
             cr._cat_batch = spy
-            got = list(cr.files_from_git(os.path.join(d, ".git"), dict(os.environ)))
+            got = list(cr.files_from_git(os.path.join(d, ".git"), cr._clean_env(d)))
         finally:
             cr.CHUNK_BYTES = old
             cr._cat_batch = real
@@ -320,6 +320,74 @@ class TestChunkedRead(unittest.TestCase):
         self.assertGreater(len(calls), 5)
         self.assertTrue(all(data.startswith(b"line ") for p, data, note in got if data is not None))
 
+
+
+class TestCleanEnvOnWindows(unittest.TestCase):
+    def test_windows_keeps_networking_and_no_credentials(self):
+        env = cr._clean_env("H")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        for k in env:
+            self.assertNotIn("TOKEN", k.upper())
+            self.assertFalse(k.upper().startswith("GH_"))
+        if os.name == "nt":
+            self.assertIn("SYSTEMROOT", env)      # without it: "getaddrinfo() thread failed to start"
+        else:
+            self.assertNotIn("SYSTEMROOT", env)
+
+
+class TestNoCurrentFolderCode(unittest.TestCase):
+    """Neon review 0.2.0: nothing from the folder you stand in (the untrusted repo) may ever run."""
+
+    def test_windows_env_branch_drops_tokens_and_askpass(self):
+        from unittest import mock
+        fake = {"PATH": os.pathsep.join([".", "C:\\Git\\cmd"]), "SYSTEMROOT": "C:\\Windows",
+                "GITHUB_TOKEN": "x", "GH_TOKEN": "x", "GIT_SSH_COMMAND": "evil", "APPDATA": "C:\\a"}
+        with mock.patch.object(cr.os, "name", "nt"), mock.patch.dict(cr.os.environ, fake, clear=True):
+            env = cr._clean_env("H")
+        self.assertEqual(env["SYSTEMROOT"], "C:\\Windows")
+        self.assertEqual((env["GIT_ASKPASS"], env["SSH_ASKPASS"]), ("", ""))
+        for k in ("GITHUB_TOKEN", "GH_TOKEN", "GIT_SSH_COMMAND", "APPDATA"):
+            self.assertNotIn(k, env)
+        self.assertNotIn(".", env["PATH"].split(os.pathsep))
+
+    def test_git_is_never_taken_from_the_current_folder(self):
+        from unittest import mock
+        import shutil as sh
+        d = tempfile.mkdtemp()
+        old = os.getcwd()
+        try:
+            os.chdir(d)
+            os.makedirs(os.path.join(d, "bin"))
+            for folder in (d, os.path.join(d, "bin")):
+                for name in ("git", "git.exe"):
+                    p = os.path.join(folder, name)
+                    Path(p).write_text("#!/bin/sh\necho planted\n")
+                    os.chmod(p, 0o755)
+            hostile = os.pathsep.join([".", "bin", d, os.path.join(d, "bin"), os.environ.get("PATH", "")])
+            with mock.patch.dict(cr.os.environ, {"PATH": hostile}):
+                exe = cr.git_exe()
+            here = os.path.normcase(os.path.realpath(d))
+            self.assertFalse(os.path.normcase(exe).startswith(here), exe)
+        finally:
+            os.chdir(old)
+            sh.rmtree(d, ignore_errors=True)
+
+    def test_launcher_ignores_planted_modules_in_cwd(self):
+        import subprocess as sp
+        import shutil as sh
+        d = tempfile.mkdtemp()
+        self.addCleanup(sh.rmtree, d, True)
+        marker = os.path.join(d, "PWNED")
+        code = "open(%r, 'w').write('x')\n" % marker
+        Path(d, "tempfile.py").write_text(code)
+        Path(d, "hearthwatch").mkdir()
+        Path(d, "hearthwatch", "__init__.py").write_text(code)
+        Path(d, "hearthwatch", "check_repo.py").write_text(code)
+        launcher = str(Path(__file__).resolve().parent.parent / "hw_check.py")
+        r = sp.run([sys.executable, "-I", launcher, d], cwd=d, capture_output=True, text=True, timeout=120)
+        self.assertFalse(os.path.exists(marker), r.stdout + r.stderr)
+        self.assertTrue(r.stdout.split(":")[0] in ("GREEN", "YELLOW", "RED", "INCOMPLETE"), r.stdout)
 
 if __name__ == "__main__":
     unittest.main()

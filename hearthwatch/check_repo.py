@@ -227,8 +227,38 @@ def verdict(findings: list) -> str:
 
 # ---------------------------------------------------------------- reading a repo (never executing it)
 
+def _safe_path_dirs() -> list[str]:
+    """PATH entries minus empty ones, "." and the current folder. On Windows, starting "git" by bare name
+    searches the CURRENT folder first, so a planted git.exe in the repo being checked would run (Neon review)."""
+    here = os.path.normcase(os.path.realpath(os.getcwd()))
+    fixed = ["/usr/bin", "/bin", "/usr/local/bin"] if os.name == "posix" else []
+    out = []
+    for d in fixed + os.environ.get("PATH", "").split(os.pathsep):
+        if not d or not os.path.isabs(d):          # "", ".", "bin", "node_modules/.bin": relative = inside cwd
+            continue
+        real = os.path.normcase(os.path.realpath(d))
+        if real == here or real.startswith(here + os.sep) or d in out:
+            continue                               # the current folder, or anything below it
+        out.append(d)
+    return out
+
+
+def git_exe() -> str:
+    """Absolute path to git, never found in the current folder. Not found = an error, never a guess."""
+    # Own search, not shutil.which: on Windows, Python 3.10/3.11 which() also looks in the current folder.
+    names = ["git"]
+    if os.name == "nt":
+        names = ["git" + e.lower() for e in os.environ.get("PATHEXT", ".EXE").split(";") if e.upper() in (".EXE", ".COM")]
+    for d in _safe_path_dirs():
+        for n in names:
+            cand = os.path.join(d, n)
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return os.path.realpath(cand)
+    raise RuntimeError("git not found on PATH (outside the current folder)")
+
+
 def clone_cmd(url: str, dest: str) -> list[str]:
-    return ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false", "-c", "protocol.allow=never",
+    return [git_exe(), "-c", f"core.hooksPath={os.devnull}", "-c", "core.symlinks=false", "-c", "protocol.allow=never",
             "-c", "protocol.https.allow=always", "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never",
             "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false",
             "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "transfer.fsckObjects=true",
@@ -273,15 +303,27 @@ def _limits():
 
 
 def _clean_env(home: str) -> dict:
-    return {"PATH": "/usr/bin:/bin", "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/false", "SSH_ASKPASS": "/bin/false",
-            "GIT_LFS_SKIP_SMUDGE": "1", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}
+    env = {"PATH": "/usr/bin:/bin", "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/false", "SSH_ASKPASS": "/bin/false",
+           "GIT_LFS_SKIP_SMUDGE": "1", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}
+    if os.name == "nt":
+        # Windows networking fails without SYSTEMROOT ("getaddrinfo() thread failed to start"), and git for
+        # Windows is found through the normal PATH. No credential or git setting is carried over.
+        for k in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC"):
+            if k in os.environ:
+                env[k] = os.environ[k]
+        env["PATH"] = os.pathsep.join(_safe_path_dirs())
+        env["USERPROFILE"] = home
+        # Empty = git runs no askpass helper at all and, with GIT_TERMINAL_PROMPT=0, fails instead of asking.
+        env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = ""
+        env["GCM_INTERACTIVE"] = "never"
+    return env
 
 
 def files_from_git(gitdir: str, env: dict):
     lim = _limits if os.name == "posix" else None
-    ls = subprocess.run(["git", "--git-dir", gitdir, "ls-tree", "-r", "-z", "--full-tree", "HEAD"],
-                        capture_output=True, env=env, timeout=120, check=True, preexec_fn=lim).stdout
+    ls = subprocess.run([git_exe(), "--git-dir", gitdir, "ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+                        capture_output=True, env=env, timeout=120, check=True, preexec_fn=lim, cwd=env.get("HOME")).stdout
     entries = [e for e in ls.split(b"\x00") if e]
     if len(entries) > MAX_FILES:
         raise RuntimeError(f"too many files ({len(entries)})")
@@ -293,8 +335,9 @@ def files_from_git(gitdir: str, env: dict):
     blobs = list(dict.fromkeys(sha for mode, typ, sha, _ in parsed if typ == b"blob" and mode != b"120000"))
     sizes = {}
     if blobs:
-        chk = subprocess.run(["git", "--git-dir", gitdir, "cat-file", "--batch-check"], input=b"\n".join(blobs) + b"\n",
-                             capture_output=True, env=env, timeout=300, check=True, preexec_fn=lim).stdout
+        chk = subprocess.run([git_exe(), "--git-dir", gitdir, "cat-file", "--batch-check"], input=b"\n".join(blobs) + b"\n",
+                             capture_output=True, env=env, timeout=300, check=True, preexec_fn=lim,
+                             cwd=env.get("HOME")).stdout
         for line in chk.splitlines():
             parts = line.split(b" ")
             if len(parts) == 3:
@@ -334,8 +377,8 @@ CHUNK_FILES = 2000
 
 def _cat_batch(gitdir: str, env: dict, lim, shas: list) -> dict:
     """Contents of up to CHUNK_BYTES worth of blobs, from one `git cat-file --batch` run."""
-    cat = subprocess.Popen(["git", "--git-dir", gitdir, "cat-file", "--batch"], stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, env=env, preexec_fn=lim)
+    cat = subprocess.Popen([git_exe(), "--git-dir", gitdir, "cat-file", "--batch"], stdin=subprocess.PIPE,
+                           stdout=subprocess.PIPE, env=env, preexec_fn=lim, cwd=env.get("HOME"))
     try:
         out, _ = cat.communicate(b"\n".join(shas) + b"\n", timeout=300)
     finally:
@@ -520,7 +563,7 @@ def main(argv: list[str]) -> int:
             tmp = tempfile.mkdtemp(prefix="hg-check-")
             env = _clean_env(tmp)
             dest = os.path.join(tmp, "repo.git")
-            subprocess.run(clone_cmd(target, dest), env=env, timeout=CLONE_TIMEOUT, check=True,
+            subprocess.run(clone_cmd(target, dest), env=env, timeout=CLONE_TIMEOUT, check=True, cwd=tmp,
                            capture_output=True, preexec_fn=_limits if os.name == "posix" else None)
             res = scan(files_from_git(os.path.join(dest, ".git"), env))
             label = target

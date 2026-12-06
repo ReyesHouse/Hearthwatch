@@ -1,0 +1,13 @@
+{
+  "name": "hearthwatch",
+  "description": "Hearthwatch: check before you install.",
+  "owner": { "name": "Hearthwatch" },
+  "plugins": [
+    {
+      "name": "hearthwatch",
+      "description": "Run Hearthwatch's check_repo before installing anything new from the internet; stop on RED.",
+      "source": "./",
+      "category": "security"
+    }
+  ]
+}
