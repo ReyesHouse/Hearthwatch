@@ -2,6 +2,23 @@
 
 
 
+
+## 0.3.1 (2026-12-06)
+
+Two bugs found by an outside tester (thank you):
+
+- **Link checks failed on busy accounts.** A process limit counted every process the user owns, so git could
+  not start its https helper and every link check ended in a bare error. The limit is gone (time, memory, CPU
+  and file-size limits stay), and a failed check now says why in Hearthwatch's own words. Git's raw error text
+  is never printed: a remote server can put text in it, and AI agents read this output.
+- **Exfiltration split across files was GREEN.** Reading `~/.ssh/id_ed25519` in one file and sending it from
+  another got past the "read a secret, then send it" rule, which only looked 4 lines around the read. Now any
+  code that names an unmistakable secret file (SSH keys, cloud, git and package credentials, wallets) plus any
+  network call anywhere in the repo is HIGH, so RED. This also catches the path and the `open()` on different
+  lines, and sends through sockets or other network libraries. Honest cost: libraries that legitimately work
+  with SSH keys and the network (an SSH client, for example) now come back RED. That is the point of RED:
+  a person looks before it is installed.
+
 ## 0.3.0 (2026-12-06)
 
 - One-command install: `pip install "git+https://github.com/ReyesHouse/Hearthwatch@v0.3.0"` adds

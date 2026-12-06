@@ -237,6 +237,13 @@ test keys as known-okay in `keys.allowlist` (`[{"fp", "reason", "review"}]`).
   of its reports somewhere else.
 - GREEN never means "safe". It means "no known trick found".
 
+### The across-files rule (since 0.3.1)
+
+`secret-read-sent-elsewhere` pairs code that names a secret file with a network call anywhere in the repo.
+It does not trace data, so it is deliberately broad: SSH clients and cloud tools will be RED. Read the two
+places it names and decide. An allowlist entry for it is tied to the file that names the secret; if a new
+network call appears somewhere else later, the entry still covers it, so review it on its date.
+
 ### Known limits of 0.1 (honest list, from eight outside review rounds)
 
 Before release an outside model reviewed this code eight times, each round hunting for any way a check could report

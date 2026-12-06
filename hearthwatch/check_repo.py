@@ -51,9 +51,20 @@ INJ = [(re.compile(p), why) for p, why in INJECTION_PATTERNS]
 SENS_RE = re.compile(r"(~/\.ssh|\.ssh/|\bid_(rsa|ed25519|ecdsa|dsa)\b|(^|[\s'\"/=(])\.env\b(?!\.example|\.sample|\.template)|\.aws/credentials|"
                      r"\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.docker/config\.json|\.kube/config|\.gnupg|keychain|login\.keychain|"
                      r"cookies\.sqlite|/Cookies\b|Login\s+Data|wallet\.dat|\bseed\s+phrase|metamask|exodus|\.config/gh/hosts|\.claude\.json|\.cursor/mcp\.json)", re.I)
-READ_RE = re.compile(r"(?i)(readFile|readFileSync|open\s*\(|read_text|read_bytes|\bcat\s|\bcp\s|\bscp\b|tar\s|zip\s|base64\s|homedir|expanduser|\$HOME)")
+READ_RE = re.compile(r"(?i)(Path\.home|getenv\(['\"]HOME|environ\[['\"]HOME|readFile|readFileSync|open\s*\(|read_text|read_bytes|\bcat\s|\bcp\s|\bscp\b|tar\s|zip\s|base64\s|homedir|expanduser|\$HOME)")
 SINK_RE = re.compile(r"(?i)(\bcurl\b|\bwget\b|\bfetch\s*\(|requests\.(post|put|get)|urllib|http\.request|https\.request|axios|XMLHttpRequest|"
                      r"\bnc\s|netcat|webhook|discord(app)?\.com/api|api\.telegram|ngrok|pastebin|transfer\.sh|\bupload\b|\bexfil|https?://)")
+# a real network SEND call (no bare URLs: almost every file has one in a comment)
+NET_RE = re.compile(r"(?i)(\bcurl\b|\bwget\b|\bfetch\s*\(|\brequests\b|urllib|urlopen|http\.client|httpx|aiohttp|"
+                    r"\bhttps?\.(request|get|post)\b|axios|XMLHttpRequest|\bsocket\b|\bnet\.(connect|createConnection|Dial)|"
+                    r"http\.(Post|Get|NewRequest)|reqwest|smtplib|ftplib|\bnc\s|netcat|webhook|ngrok|pastebin|transfer\.sh|"
+                    r"discord(app)?\.com/api|api\.telegram|\bupload\b|\bexfil)")
+# Only unmistakable secret files count for the across-files rule (the broad SENS_RE also matches words like
+# "/cookies" in ordinary paths: express went RED on its own test file, Dec 6 2026).
+STRONG_SECRET_RE = re.compile(r"(~/\.ssh\b|\.ssh/|\bid_(rsa|ed25519|ecdsa|dsa)\b|\.aws/credentials|\.netrc\b|\.pypirc\b|"
+                              r"\.git-credentials|\.docker/config\.json|\.kube/config\b|\.config/gh/hosts|wallet\.dat|"
+                              r"cookies\.sqlite|Login\s+Data|\.claude\.json)", re.I)
+SECRET_MARK_MAX = 2000      # cap on secret-path lines remembered per scan (a hostile repo must not slow the pairing)
 PIPE_SHELL = re.compile(r"(?i)(curl|wget)\b[^|\n]{0,300}\|\s*(sudo\s+)?(ba|z|da)?sh\b|base64\s+(-d|--decode)[^|\n]{0,100}\|\s*(ba)?sh|"
                         r"\bpowershell\b.{0,40}-e(nc(odedcommand)?)?\s|iex\s*\(\s*(new-object|iwr|invoke-webrequest)|"
                         r"python[0-9.]*\s+-c\s+[\"'].{0,80}(urlopen|requests\.get)")
@@ -123,7 +134,7 @@ def safe(s: str) -> str:
                    and not ("\u200b" <= c <= "\u200f") else f"<U+{ord(c):04X}>" for c in s)
 
 
-def check_file(path: str, data: bytes, out: list) -> None:
+def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> None:
     ext = _ext(path)
     for magic, what in MAGIC:
         if data.startswith(magic) and ext not in BINARY_EXT and ext not in (".exe", ".dll"):
@@ -205,19 +216,78 @@ def check_file(path: str, data: bytes, out: list) -> None:
                     break
         if has_mcp and POISON_RE.search(ln):
             finding(out, "high", "tool-poisoning", path, i, "hidden instructions in a tool description", ln)
+    # every line of code that names a secret file, and every real network call: scan() pairs them across
+    # the whole repo. The path and the open() may sit on different lines, so naming the file is enough.
+    if marks is not None and (ext in CODE_EXT or base.lower() in ("makefile", "justfile")):
+        for i, ln in enumerate(lines, 1):
+            if ln.lstrip().startswith(("#", "//")):
+                continue
+            if STRONG_SECRET_RE.search(ln):
+                if len(marks["read"]) < SECRET_MARK_MAX + MAX_FINDINGS:
+                    marks["read"].append((path, i, ln[:140]))
+                else:
+                    marks["cut"] = True
+            if NET_RE.search(ln) and len(marks["net"]) < 2 and not any(p == path for p, _ in marks["net"]):
+                marks["net"].append((path, i))      # at most one network line per file, from two files
     # read a secret, then send it (within 4 lines), in code
     if ext in CODE_EXT or base.lower() in ("makefile", "justfile"):
         for i, ln in enumerate(lines, 1):
             m = SENS_RE.search(ln)
             if m and READ_RE.search(ln) and not ln.lstrip().startswith(("#", "//")):
                 near = "\n".join(lines[max(0, i - 5):i + 4])
-                if SINK_RE.search(near):
-                    only_env = bool(re.fullmatch(r"(?i).*(^|[\s'\"/=(])\.env\b.*", m.group(0))) and ".env" in m.group(0)
+                if SINK_RE.search(near) or NET_RE.search(near):
+                    only_env = all(".env" in x.group(0) for x in SENS_RE.finditer(ln))   # every match, not just the first
                     finding(out, "medium" if only_env else "critical", "read-secret-then-send", path, i,
                             "reads a secret file near a network call", ln)
 
 
 WINDOW = 4
+
+
+GIT_REASONS = [
+    ("unable to fork", "git could not start a helper process on this machine"),
+    ("resource temporarily unavailable", "git could not start a helper process on this machine"),
+    ("could not resolve host", "could not reach the host (name lookup failed)"),
+    ("repository not found", "repository not found, or private"),
+    ("authentication failed", "repository not found, or private"),
+    ("terminal prompts disabled", "repository not found, or private"),
+    ("timed out", "the connection timed out"),
+    ("ssl", "the secure connection failed"),
+    ("fsck", "the repository's objects failed git's integrity check"),
+]
+
+
+def git_reason(stderr: bytes, code: int) -> str:
+    """Our own words for why git failed. The raw stderr is never printed: a remote can put text in it, and
+    agents read this output (Neon review, Dec 6 2026)."""
+    low = stderr.decode("utf-8", "replace").lower()
+    for needle, words in GIT_REASONS:
+        if needle in low:
+            return words
+    return f"git failed (exit {code})"
+
+
+def cross_file(findings: list, marks: dict) -> tuple[list, bool]:
+    """Code that names a secret file plus code that sends over the network is exfiltration split in pieces
+    (Nico fooled the 4-line rule with two files, Dec 6 2026). Pair them across the whole repo: HIGH -> RED.
+    marks = {"read": [(path, line, text)], "net": [(path, line)] (max 2 files), "cut": bool}. Linear."""
+    nets = marks["net"]
+    if not nets:
+        return [], bool(marks.get("cut"))
+    done = {(f["path"], f["line"]) for f in findings
+            if f["rule"] == "read-secret-then-send" and f["sev"] in ("high", "critical")}
+    out, truncated, seen = [], bool(marks.get("cut")), 0
+    for path, line, text in marks["read"]:
+        if (path, line) in done:
+            continue
+        seen += 1
+        if seen > SECRET_MARK_MAX:
+            truncated = True
+            break
+        p, i = next((n for n in nets if n[0] != path), nets[0])
+        finding(out, "high", "secret-read-sent-elsewhere", path, line,
+                f"names a secret file; {safe(p)[:80]}:{i} sends over the network", text)
+    return out, truncated
 
 
 def verdict(findings: list) -> str:
@@ -298,7 +368,8 @@ def _limits():
     resource.setrlimit(resource.RLIMIT_AS, (MAX_MEM, MAX_MEM))
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_WRITE, MAX_WRITE))
     resource.setrlimit(resource.RLIMIT_CPU, (300, 300))
-    resource.setrlimit(resource.RLIMIT_NPROC, (64, 64))
+    # No RLIMIT_NPROC: it counts EVERY process the user owns, not just ours, so on a busy account git could
+    # not fork its https helper at all (found by Nico, Dec 6 2026). Time, memory, CPU and file size stay capped.
     os.nice(10)
 
 
@@ -514,6 +585,7 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
     import hashlib
     from datetime import date
     findings, skipped, n, read, hashes, gaps = [], [], 0, 0, {}, 0
+    marks = {"read": [], "net": [], "cut": False}
     for path, data, note in source:
         n += 1
         if note:
@@ -527,11 +599,16 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
             continue
         read += 1
         hashes[path] = hashlib.sha256(data).hexdigest()
-        check_file(path, data, findings)
+        check_file(path, data, findings, marks)
         if len(findings) > MAX_FINDINGS:
             skipped.append(f"stopped after {MAX_FINDINGS} findings: the rest was not checked")
             gaps += 1
             break
+    extra, cut = cross_file(findings, marks)
+    findings = findings + extra
+    if cut:
+        skipped.append(f"secret-file pairing stopped after {SECRET_MARK_MAX} lines: the rest was not paired")
+        gaps += 1
     findings = apply_allow(findings, hashes, allow if allow is not None else load_allow(), today or date.today().isoformat())
     v = verdict(findings)
     if v != "RED" and (read == 0 or gaps):          # an unread file is never GREEN
@@ -568,7 +645,10 @@ def main(argv: list[str]) -> int:
             res = scan(files_from_git(os.path.join(dest, ".git"), env))
             label = target
     except Exception as exc:
-        print(f"ERROR: could not check {safe(target)[:200]}: {type(exc).__name__}")
+        why = ""
+        if isinstance(exc, subprocess.CalledProcessError):
+            why = ": " + git_reason(exc.stderr or b"", exc.returncode)   # fixed wording; git's raw text can be attacker-chosen
+        print(f"ERROR: could not check {safe(target)[:200]}: {type(exc).__name__}{why}")
         return 3
     finally:
         if tmp:
