@@ -391,7 +391,7 @@ class TestNoCurrentFolderCode(unittest.TestCase):
 
 
 class TestSplitExfiltration(unittest.TestCase):
-    """Nico's Dec 6 2026 bypass: the secret is read in one file and sent from another."""
+    """An outside tester's bypass: the secret is read in one file and sent from another."""
 
     def _verdict(self, files):
         src = [(name, body.encode(), None) for name, body in files]

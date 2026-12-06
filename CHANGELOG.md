@@ -3,6 +3,11 @@
 
 
 
+
+## 0.3.2 (2026-12-06)
+
+- Comments only: a tester's private name is replaced with "an outside tester". No behaviour change.
+
 ## 0.3.1 (2026-12-06)
 
 Two bugs found by an outside tester (thank you):

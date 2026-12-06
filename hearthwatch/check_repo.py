@@ -269,7 +269,7 @@ def git_reason(stderr: bytes, code: int) -> str:
 
 def cross_file(findings: list, marks: dict) -> tuple[list, bool]:
     """Code that names a secret file plus code that sends over the network is exfiltration split in pieces
-    (Nico fooled the 4-line rule with two files, Dec 6 2026). Pair them across the whole repo: HIGH -> RED.
+    (an outside tester fooled the 4-line rule with two files). Pair them across the whole repo: HIGH -> RED.
     marks = {"read": [(path, line, text)], "net": [(path, line)] (max 2 files), "cut": bool}. Linear."""
     nets = marks["net"]
     if not nets:
@@ -369,7 +369,7 @@ def _limits():
     resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_WRITE, MAX_WRITE))
     resource.setrlimit(resource.RLIMIT_CPU, (300, 300))
     # No RLIMIT_NPROC: it counts EVERY process the user owns, not just ours, so on a busy account git could
-    # not fork its https helper at all (found by Nico, Dec 6 2026). Time, memory, CPU and file size stay capped.
+    # not fork its https helper at all (found by an outside tester). Time, memory, CPU and file size stay capped.
     os.nice(10)
 
 
