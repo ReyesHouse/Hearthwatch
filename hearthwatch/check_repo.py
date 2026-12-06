@@ -75,8 +75,8 @@ BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", 
               ".wasm", ".jar", ".class", ".pyc", ".node", ".a", ".o", ".lib", ".gguf", ".safetensors", ".onnx", ".pt", ".npy"}
 MAGIC = [(b"\x7fELF", "ELF program"), (b"MZ", "Windows program"), (b"\xcf\xfa\xed\xfe", "macOS program"),
          (b"\xfe\xed\xfa", "macOS program"), (b"\xca\xfe\xba\xbe", "macOS/Java program")]
-ALLOW_FILE = os.environ.get("HEARTHWATCH_REPO_ALLOW",
-                            config.get("check_repo", "allowlist", "/etc/hearthwatch/repo-allow.json"))
+ALLOW_FILE = (os.environ.get("HEARTHWATCH_REPO_ALLOW")
+              or config.get_or("check_repo", "allowlist", lambda: os.path.join(config.settings_dir(), "repo-allow.json")))
 
 
 def load_allow(path: str = None) -> list:

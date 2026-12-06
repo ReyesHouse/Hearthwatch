@@ -2,33 +2,47 @@
 
 # Hearthwatch
 
-Hearthwatch helps you look after a single Linux server. It flags suspicious patterns in code before you
-install it, helps you check whether a reported package version was present at your last scan, and looks for
-keys you still use in git history. It includes extra checks for hidden instructions aimed at AI coding agents.
-You decide what to do with each finding: it **only reports**, and never blocks, deletes or "fixes" anything.
-Small, readable, standard-library Python.
+Hearthwatch checks code before you install it, looks for keys you still use in git history, and (on a Linux
+server) watches the packages you run for known malware and serious holes. It has extra checks for hidden
+instructions aimed at AI coding agents. You decide what to do with each finding: it **only reports**, and
+never blocks, deletes or "fixes" anything. Small, readable, standard-library Python.
 
-This is the first public slice, three tools that work on their own:
+Three tools that work on their own:
 
-| Tool | Answers | Run it |
-|---|---|---|
-| `check_repo` | *What should I inspect before installing this repo?* | `python3 -m hearthwatch.check_repo <https-url or folder>` |
-| `scan` | *Was a reported package version on my server at the last scan? Is anything I run badly vulnerable?* | `python3 -m hearthwatch.scan scan` |
-| `keys` | *Did a key I'm using right now leak into git history?* | `python3 -m hearthwatch.keys` |
+| Tool | Answers | Windows | macOS | Linux |
+|---|---|:-:|:-:|:-:|
+| `check_repo` | *What should I inspect before installing this repo?* | ✅ | ✅ | ✅ |
+| `keys` | *Did a key I'm using right now leak into git history?* | ✅ | ✅ | ✅ |
+| `scan` | *Was a reported package version on my server at the last scan? Is anything I run badly vulnerable?* | — | — | ✅ |
 
-A bigger guard (phone alerts, a fire drill) comes next. See **Roadmap**.
+`check_repo` and `keys` run on your own computer, whatever it is. `scan` reads a Linux server's running
+services and package list, so it is for Linux servers only. All three need Python 3.10+ and `git`.
+
+Using an AI coding agent? Hearthwatch plugs into **Claude Code, Codex and Gemini** so the agent checks before
+it installs. See **Use it from your coding AI** below.
 
 ## Try it first (one minute, nothing to set up)
+
+**Windows** (PowerShell or Command Prompt):
+
+```powershell
+git clone https://github.com/ReyesHouse/Hearthwatch.git
+cd Hearthwatch
+py -3 -I hw_check.py .
+```
+
+**macOS / Linux**:
 
 ```sh
 git clone https://github.com/ReyesHouse/Hearthwatch.git
 cd Hearthwatch
-python3 -m hearthwatch.check_repo .
+python3 -I hw_check.py .
 ```
 
 **Expect RED on this demo.** Hearthwatch's own tests are full of examples of the tricks it flags. Look at the
 reported file names and line numbers to see what triggered each finding (add `--show-text` to see the lines
-themselves). That is how you read a finding on any repo.
+themselves). That is how you read a finding on any repo. To check something before installing it, pass a link
+instead of `.`, for example `py -3 -I hw_check.py https://github.com/owner/repo`.
 
 ## How it works
 
@@ -36,9 +50,10 @@ themselves). That is how you read a finding on any repo.
 
 ## Who it's for
 
-Anyone looking after one Linux server (a small website, a VPS, a homelab) with no security team, and
-especially servers where AI agents install things and change code by themselves. Big security tools are built
-for companies. This one is built for one person and one server, and tells you plainly what it can't see.
+Anyone who installs code from the internet: on a Windows, Mac or Linux computer, or on one Linux server (a
+small website, a VPS, a homelab) with no security team. It is especially for setups where AI agents install
+things and change code by themselves. Big security tools are built for companies. This one is built for one
+person, and tells you plainly what it can't see.
 
 ## Use it from your coding AI (Claude Code, Codex, Gemini)
 
@@ -64,7 +79,23 @@ Windows, and macOS is tested less. The package watch (`scan`) and the server set
 
 ## Install
 
-Needs Linux, Python 3.10+ and a recent `git` (tested with 2.53). No packages to install.
+**On your own computer (Windows, macOS, Linux):** clone it and run `check_repo` as shown above. Nothing to
+install. To use the key search, make a settings file listing your repos and the files that hold your live keys,
+then run it:
+
+```sh
+# settings: Windows  %APPDATA%\Hearthwatch\config.json
+#           macOS    ~/Library/Application Support/Hearthwatch/config.json
+#           Linux    ~/.config/hearthwatch/config.json   (or set HEARTHWATCH_CONFIG to any file)
+# {"keys": {"repos": ["C:/code/myapp"], "live_secret_files": ["C:/code/myapp/.env"]}}
+py -3 -m hearthwatch.keys           # Windows (python3 -m hearthwatch.keys elsewhere), from the Hearthwatch folder
+```
+
+Its reports stay in your own user folder. Leave the allowlist and report locations out of your settings unless
+you need them elsewhere: the defaults are already private to you.
+
+**On a Linux server (all three tools, run as their own users):** Python 3.10+ and a recent `git` (tested with
+2.53). No packages to install.
 
 ```sh
 git clone https://github.com/ReyesHouse/Hearthwatch.git /opt/hearthwatch

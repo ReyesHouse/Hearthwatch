@@ -1,6 +1,6 @@
 {
   "name": "hearthwatch",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Check before you install: before Claude clones, installs or runs a repo, package source, MCP server, plugin or script from the internet, it runs Hearthwatch's check_repo (reads files, runs nothing) and stops on RED or INCOMPLETE.",
   "author": { "name": "Hearthwatch" },
   "homepage": "https://github.com/ReyesHouse/Hearthwatch",

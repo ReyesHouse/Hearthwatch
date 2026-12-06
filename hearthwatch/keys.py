@@ -22,8 +22,8 @@ from hearthwatch import config  # noqa: E402
 
 REPOS = config.get("keys", "repos", [])
 LIVE_SECRET_FILES = config.get("keys", "live_secret_files", [])
-OUT = config.get("keys", "out_dir", "/var/lib/hearthwatch-keys")
-ALLOW = config.get("keys", "allowlist", "/etc/hearthwatch/keys-allow.json")   # [{"fp", "reason", "review"}]
+OUT = config.get_or("keys", "out_dir", lambda: config.state_dir("hearthwatch-keys"))
+ALLOW = config.get_or("keys", "allowlist", lambda: os.path.join(config.settings_dir(), "keys-allow.json"))   # [{"fp", "reason", "review"}]
 
 PATTERNS = {
     "private-key-block": r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY(?: BLOCK)?-----",

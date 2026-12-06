@@ -7,8 +7,7 @@
       "gitlab.com",
       "codeberg.org",
       "bitbucket.org"
-    ],
-    "allowlist": "/etc/hearthwatch/repo-allow.json"
+    ]
   },
   "scan": {
     "state_dir": "/var/lib/hearthwatch-scan",
@@ -28,8 +27,6 @@
     ],
     "live_secret_files": [
       "/srv/example-app/.env"
-    ],
-    "out_dir": "/var/lib/hearthwatch-keys",
-    "allowlist": "/etc/hearthwatch/keys-allow.json"
+    ]
   }
 }

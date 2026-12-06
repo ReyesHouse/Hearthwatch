@@ -1,5 +1,15 @@
 # Changelog
 
+
+## 0.2.1 (2026-12-06)
+
+- README rewritten for everyone: which tools run on Windows, macOS and Linux, and "Try it first" for Windows.
+- Windows: settings and allowlists now live in `%APPDATA%\Hearthwatch` and key-search reports in
+  `%LOCALAPPDATA%\Hearthwatch`, not `C:\etc` / `C:\var`. Any user can create folders at the root of `C:`, so
+  another account could have planted an allowlist that hides findings. No user folder found = a clear stop,
+  never a guess. macOS and Linux laptops get a per-user folder too.
+- A settings error now exits 3 (ERROR: stop), not 1 (which means YELLOW).
+
 ## 0.2.0 (2026-12-06)
 
 - Plugin for Claude Code (`/plugin install hearthwatch --marketplace ReyesHouse/Hearthwatch`), adding a
