@@ -4,6 +4,17 @@
 
 
 
+
+## 0.3.3 (2026-12-06)
+
+From a newcomer's read of the README (thank you):
+
+- The verdict line now says what it lets you conclude: `GREEN: ... (no known tricks found by these checks.
+  Not a safety guarantee)`. What was checked moves to its own second line.
+- One quickstart instead of two doors: install from PyPI, check a known-fine repo by link, read an annotated
+  example result, then optionally watch it catch something. No clone, and no `cd` into the folder you check.
+- `hearthwatch-check --version`.
+
 ## 0.3.2 (2026-12-06)
 
 - Comments only: a tester's private name is replaced with "an outside tester". No behaviour change.

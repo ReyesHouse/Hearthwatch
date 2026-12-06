@@ -21,47 +21,72 @@ services and package list, so it is for Linux servers only. All three need Pytho
 Using an AI coding agent? Hearthwatch plugs into **Claude Code, Codex and Gemini** so the agent checks before
 it installs. See **Use it from your coding AI** below.
 
-## Install (one command)
+## Quickstart (five minutes)
+
+**Before you start:** Python 3.10 or newer, and `git`. Check with `python3 --version` and `git --version`
+(on Windows: `py -3 --version`).
+
+**1. Install**
 
 ```sh
-pip install hearthwatch
+pip install hearthwatch          # Windows: py -3 -m pip install hearthwatch
+hearthwatch-check --version      # should print: hearthwatch 0.3.3 (or newer)
 ```
 
-(`py -3 -m pip install hearthwatch` on Windows.) That gives you three commands:
+No other packages come with it: Hearthwatch uses only Python's standard library.
 
-| Command | Does |
+**2. Check a repo you know is fine.** Hearthwatch copies the repo's latest snapshot into a temporary folder without
+unpacking it, reads the files straight out of git, then deletes the temporary folder. Nothing lands in your
+own folders, and nothing from the repo runs:
+
+```sh
+hearthwatch-check https://github.com/sindresorhus/is
+```
+
+**3. Read the result.** You should see something like this:
+
+```
+GREEN: https://github.com/sindresorhus/is  (no known tricks found by these checks. Not a safety guarantee)
+  checked: 18 of 19 files read, nothing run; binary files are checked by type, not content
+  LOW      install-hook           package.json:25  npm 'prepare' runs on install
+  (repo text hidden: it is untrusted and may be aimed at an AI. A person can add --show-text.)
+  not read: 1 (CLAUDE.md: symlink (not followed))
+  GREEN means no KNOWN trick was found, never a promise. RED = stop and have a person look.
+```
+
+- **Line 1, the verdict:** what you may conclude. GREEN means none of Hearthwatch's checks found a known
+  trick. It is **not** a promise the code is safe.
+- **Line 2, what was checked:** how many files were read. Nothing was run.
+- **Findings:** each one names a file and line, so you can look for yourself. LOW and MEDIUM are often normal
+  (this one: an install script). The repo's own text is hidden by default, because an AI agent may be reading
+  this output and repo text can be written to trick it; add `--show-text` to see the line yourself. That note
+  appears on most results with findings, even for a fine repo.
+- **`not read`:** anything Hearthwatch did not look at. A link to another file (a symlink, like `CLAUDE.md`
+  here) is listed but never followed, and doesn't change the verdict. **Anything else** in this list makes
+  the verdict INCOMPLETE, never GREEN.
+
+| Verdict | What it lets you conclude |
 |---|---|
-| `hearthwatch-check <link or folder>` | check before you install |
-| `hearthwatch-keys` | look for your live keys in git history |
-| `hearthwatch-scan scan` | package watch (Linux servers) |
+| GREEN | no known tricks found by these checks. Not a safety guarantee |
+| YELLOW | worth a look: read the findings before you install |
+| RED | stop: have a person look before you install |
+| INCOMPLETE | some files could not be read: treat it like RED until a person checks them |
 
-Run them from **outside** the folder you are checking (`hearthwatch-check C:\Downloads\some-repo`, not
-`cd some-repo` first): a planted file in that folder could otherwise run before the check does. No other
-packages are pulled in: Hearthwatch uses only Python's standard library. Use it alongside your
-normal antivirus, not instead of it: it catches known tricks in code, not every kind of malware.
-
-## Try it first (one minute, nothing to set up)
-
-**Windows** (PowerShell or Command Prompt):
-
-```powershell
-git clone https://github.com/ReyesHouse/Hearthwatch.git
-cd Hearthwatch
-py -3 -I hw_check.py .
-```
-
-**macOS / Linux**:
+**4. See it catch something (optional).** Hearthwatch's own repo is full of test examples of the tricks it
+looks for, so it comes back **RED** on purpose:
 
 ```sh
-git clone https://github.com/ReyesHouse/Hearthwatch.git
-cd Hearthwatch
-python3 -I hw_check.py .
+hearthwatch-check https://github.com/ReyesHouse/Hearthwatch
 ```
 
-**Expect RED on this demo.** Hearthwatch's own tests are full of examples of the tricks it flags. Look at the
-reported file names and line numbers to see what triggered each finding (add `--show-text` to see the lines
-themselves). That is how you read a finding on any repo. To check something before installing it, pass a link
-instead of `.`, for example `py -3 -I hw_check.py https://github.com/owner/repo`.
+**Then use it for real:** before you install anything new, run `hearthwatch-check <link or folder>` on it.
+For a folder already on your computer, run the command from **outside** that folder
+(`hearthwatch-check C:\Downloads\some-repo`, not `cd some-repo` first): a planted file inside it could
+otherwise run before the check does.
+
+Use it alongside your normal antivirus, not instead of it: it catches known tricks in code, not every kind
+of malware. The other two tools, `hearthwatch-keys` and `hearthwatch-scan`, need a little setup: see
+**Setup from a clone** below.
 
 ## How it works
 
@@ -98,8 +123,10 @@ Windows, and macOS is tested less. The package watch (`scan`) and the server set
 
 ## Setup from a clone (settings, and Linux servers)
 
-**On your own computer (Windows, macOS, Linux):** clone it and run `check_repo` as shown above. Nothing to
-install. To use the key search, make a settings file listing your repos and the files that hold your live keys,
+**On your own computer (Windows, macOS, Linux):** the Quickstart above is all `check_repo` needs. If you'd
+rather not install anything, clone this repo and run `python3 -I hw_check.py <link or folder>` from inside it
+(`py -3 -I hw_check.py ...` on Windows); the `-I` keeps Python from loading files from the folder you're in.
+To use the key search, make a settings file listing your repos and the files that hold your live keys,
 then run it:
 
 ```sh

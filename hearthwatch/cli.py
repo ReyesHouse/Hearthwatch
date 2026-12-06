@@ -12,7 +12,17 @@ To check a folder while standing in it, use `python3 -I hw_check.py` from a Hear
 import sys
 
 
+def _version_asked() -> bool:
+    if sys.argv[1:] == ["--version"]:
+        from hearthwatch import __version__
+        print(f"hearthwatch {__version__}")
+        return True
+    return False
+
+
 def check() -> None:
+    if _version_asked():
+        return
     from hearthwatch.check_repo import main
     sys.exit(main(sys.argv[1:]))
 

@@ -241,6 +241,16 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                             "reads a secret file near a network call", ln)
 
 
+
+# What each verdict lets you conclude, printed ON the verdict line (a newcomer review, Dec 6 2026:
+# "GREEN still sounds like permission" when the warning only sits at the bottom).
+MEANING = {
+    "GREEN": "no known tricks found by these checks. Not a safety guarantee",
+    "YELLOW": "worth a look: read the findings below before you install",
+    "RED": "stop: have a person look before you install",
+    "INCOMPLETE": "some files could not be read: treat it like RED until a person checks them",
+}
+
 WINDOW = 4
 
 
@@ -654,7 +664,8 @@ def main(argv: list[str]) -> int:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
     order = {s: i for i, s in enumerate(reversed(SEV))}
-    print(f"{res['verdict']}: {safe(label)}  ({res['read']} of {res['files']} files read, nothing run; binary files are checked by type, not content)")
+    print(f"{res['verdict']}: {safe(label)}  ({MEANING[res['verdict']]})")
+    print(f"  checked: {res['read']} of {res['files']} files read, nothing run; binary files are checked by type, not content")
     shown = [f for f in res["findings"] if not f.get("allowed")]
     known = len(res["findings"]) - len(shown)
     for f in sorted(shown, key=lambda f: (order[f["sev"]], f["file"], f["line"]))[:60]:
