@@ -24,10 +24,10 @@ it installs. See **Use it from your coding AI** below.
 ## Install (one command)
 
 ```sh
-pip install "git+https://github.com/ReyesHouse/Hearthwatch@v0.3.0"
+pip install hearthwatch
 ```
 
-(`py -3 -m pip install ...` on Windows.) That gives you three commands:
+(`py -3 -m pip install hearthwatch` on Windows.) That gives you three commands:
 
 | Command | Does |
 |---|---|
