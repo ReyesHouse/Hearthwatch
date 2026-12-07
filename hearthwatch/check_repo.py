@@ -938,10 +938,16 @@ def _limits():
     # that one instead of crashing before git starts (found by a tester inside a sandbox, Dec 7 2026).
     for which, want in ((resource.RLIMIT_AS, MAX_MEM), (resource.RLIMIT_FSIZE, MAX_WRITE), (resource.RLIMIT_CPU, 300)):
         # never above what is already in force (soft or hard): this only ever lowers a limit
-        cap = min([want] + [v for v in resource.getrlimit(which) if v != resource.RLIM_INFINITY])
-        resource.setrlimit(which, (cap, cap))
+        try:
+            cap = min([want] + [v for v in resource.getrlimit(which) if v != resource.RLIM_INFINITY])
+            resource.setrlimit(which, (cap, cap))
+        except (ValueError, OSError):
+            # macOS refuses RLIMIT_AS (found by CI, Dec 7 2026). The other caps and the job's timeout still hold;
+            # failing here would stop git from starting at all.
+            pass
     # No RLIMIT_NPROC: it counts EVERY process the user owns, not just ours, so on a busy account git could
-    # not fork its https helper at all (found by an outside tester). Time, memory, CPU and file size stay capped.
+    # not fork its https helper at all (found by an outside tester). Time, CPU and file size stay capped, and memory too
+    # where the system allows it (macOS refuses the memory cap).
     os.nice(10)
 
 

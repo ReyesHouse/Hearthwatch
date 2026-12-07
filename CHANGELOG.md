@@ -22,6 +22,9 @@ From an outside tester's ideas after his 0.3.5 retest (thank you):
 - **Release evidence.** Publishing now requires a passing kennel, and every GitHub release gets `dist-evidence.json`
   (commit, file hashes, kennel sha256, results) attached.
 - **CI** on every push and pull request: Linux, Windows and macOS, Python 3.10 and 3.12, read-only.
+- **Fixed, found by that CI on its first run:** link checks failed on macOS (it refuses the memory cap, which
+  stopped git from starting; the other caps and the time limit still apply there), and the package watch could not
+  even load on Windows without the tzdata package (UTC now needs no timezone database).
 
 ## 0.3.5 (2026-12-07)
 

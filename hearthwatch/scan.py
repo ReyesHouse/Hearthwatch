@@ -37,7 +37,18 @@ from zoneinfo import ZoneInfo
 
 from hearthwatch import config  # noqa: E402
 
-TZ = ZoneInfo(config.CFG.get("timezone", "UTC"))
+def _timezone(name: str):
+    """UTC needs no timezone database (Windows has none without the tzdata package, found by CI Dec 7 2026)."""
+    from datetime import timezone
+    if name in ("UTC", "Etc/UTC", "Z"):
+        return timezone.utc
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        config._fail(f"hearthwatch: timezone {name!r} is not known on this machine (on Windows: pip install tzdata)")
+
+
+TZ = _timezone(config.CFG.get("timezone", "UTC"))
 STATE = Path(os.environ.get("HEARTHWATCH_SCAN_STATE", config.get("scan", "state_dir", "/var/lib/hearthwatch-scan")))
 DPKG_STATUS = Path(os.environ.get("HEARTHWATCH_DPKG_STATUS", config.get("scan", "dpkg_status", "/var/lib/dpkg/status")))
 MACHINE = config.CFG.get("machine", "server")
