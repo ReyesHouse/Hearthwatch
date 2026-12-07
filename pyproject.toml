@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hearthwatch"
-version = "0.3.3"
+version = "0.3.4"
 description = "Check code before you install it, find live keys in git history, and watch a Linux server's packages. Reports only; never blocks or deletes."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -5,6 +5,17 @@
 
 
 
+## 0.3.4 (2026-12-07)
+
+From a tester running it inside a locked-down sandbox (thank you):
+
+- Link checks no longer fail with a bare error where the machine already sets tighter resource limits (a
+  container or sandbox). Hearthwatch now only ever lowers a limit; it never raises one that is already lower.
+- A proxy you already set (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`) is passed to git, so link checks
+  work behind a company proxy. Nothing else from your environment is passed on.
+- Clearer errors: "git took too long" for a timeout, and "git could not be started on this machine" when the
+  system refuses to start it, instead of a bare exception name.
+
 ## 0.3.3 (2026-12-06)
 
 From a newcomer's read of the README (thank you):

@@ -375,9 +375,12 @@ MAX_WRITE = 600_000_000      # biggest file git may write (the pack) = the downl
 def _limits():
     """preexec for git: hard caps so a hostile repo can't drown the server."""
     import resource
-    resource.setrlimit(resource.RLIMIT_AS, (MAX_MEM, MAX_MEM))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_WRITE, MAX_WRITE))
-    resource.setrlimit(resource.RLIMIT_CPU, (300, 300))
+    # A limit can only be lowered: where the machine already sets a tighter one (a container, a sandbox), keep
+    # that one instead of crashing before git starts (found by a tester inside a sandbox, Dec 7 2026).
+    for which, want in ((resource.RLIMIT_AS, MAX_MEM), (resource.RLIMIT_FSIZE, MAX_WRITE), (resource.RLIMIT_CPU, 300)):
+        # never above what is already in force (soft or hard): this only ever lowers a limit
+        cap = min([want] + [v for v in resource.getrlimit(which) if v != resource.RLIM_INFINITY])
+        resource.setrlimit(which, (cap, cap))
     # No RLIMIT_NPROC: it counts EVERY process the user owns, not just ours, so on a busy account git could
     # not fork its https helper at all (found by an outside tester). Time, memory, CPU and file size stay capped.
     os.nice(10)
@@ -387,6 +390,11 @@ def _clean_env(home: str) -> dict:
     env = {"PATH": "/usr/bin:/bin", "HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/false", "SSH_ASKPASS": "/bin/false",
            "GIT_LFS_SKIP_SMUDGE": "1", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"}
+    # A proxy the user already set is how this machine reaches the internet; without it a link check behind a
+    # company proxy or a gatekeeper can't connect. Only the proxy settings carry over, never credentials helpers.
+    for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        if os.environ.get(k):
+            env[k] = os.environ[k]
     if os.name == "nt":
         # Windows networking fails without SYSTEMROOT ("getaddrinfo() thread failed to start"), and git for
         # Windows is found through the normal PATH. No credential or git setting is carried over.
@@ -657,7 +665,11 @@ def main(argv: list[str]) -> int:
     except Exception as exc:
         why = ""
         if isinstance(exc, subprocess.CalledProcessError):
-            why = ": " + git_reason(exc.stderr or b"", exc.returncode)   # fixed wording; git's raw text can be attacker-chosen
+            why = ": " + git_reason(exc.stderr or b"", exc.returncode)
+        elif isinstance(exc, subprocess.TimeoutExpired):
+            why = ": git took too long (time limit reached)"
+        elif isinstance(exc, subprocess.SubprocessError):
+            why = ": git could not be started on this machine (process limits or permissions)"   # fixed wording; git's raw text can be attacker-chosen
         print(f"ERROR: could not check {safe(target)[:200]}: {type(exc).__name__}{why}")
         return 3
     finally:

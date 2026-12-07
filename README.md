@@ -30,7 +30,7 @@ it installs. See **Use it from your coding AI** below.
 
 ```sh
 pip install hearthwatch          # Windows: py -3 -m pip install hearthwatch
-hearthwatch-check --version      # should print: hearthwatch 0.3.3 (or newer)
+hearthwatch-check --version      # should print: hearthwatch 0.3.4 (or newer)
 ```
 
 No other packages come with it: Hearthwatch uses only Python's standard library.

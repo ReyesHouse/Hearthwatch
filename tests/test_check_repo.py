@@ -480,5 +480,40 @@ class TestSplitExfiltration(unittest.TestCase):
         self.assertLessEqual(len([f for f in res["findings"] if f["rule"] == "secret-read-sent-elsewhere"]), cr.SECRET_MARK_MAX)
         self.assertTrue(any("pairing stopped" in s for s in res["skipped"]))
 
+
+@unittest.skipUnless(os.name == "posix", "resource limits are posix-only")
+class TestLimitsRespectTighterHardLimits(unittest.TestCase):
+    """Inside a sandbox with a tighter hard limit, git must still start (Dec 7 2026)."""
+
+    def test_child_starts_under_a_lower_hard_fsize(self):
+        import resource, subprocess as sp
+        def tight():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
+            cr._limits()
+        r = sp.run(["/bin/sh", "-c", "ulimit -f"], preexec_fn=tight, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(int(r.stdout.strip()) * 512, 64 * 1024 * 1024)   # kept the tighter limit, didn't crash
+
+    def test_never_raises_a_lower_soft_limit(self):
+        import resource, subprocess as sp
+        def soft_low():
+            _s, h = resource.getrlimit(resource.RLIMIT_FSIZE)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024 * 1024, h))
+            cr._limits()
+        r = sp.run(["/bin/sh", "-c", "ulimit -f"], preexec_fn=soft_low, capture_output=True, text=True)
+        self.assertEqual(int(r.stdout.strip()) * 512, 32 * 1024 * 1024)   # the lower soft limit stayed
+
+
+
+class TestProxyCarriesOver(unittest.TestCase):
+    def test_proxy_settings_reach_git_and_nothing_else(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"HTTPS_PROXY": "http://127.0.0.1:3129", "GIT_ASKPASS": "/evil", "SSH_AUTH_SOCK": "/x"}):
+            env = cr._clean_env("/tmp/h")
+        self.assertEqual(env["HTTPS_PROXY"], "http://127.0.0.1:3129")
+        self.assertNotIn("SSH_AUTH_SOCK", env)
+        self.assertNotEqual(env.get("GIT_ASKPASS"), "/evil")
+
+
 if __name__ == "__main__":
     unittest.main()
