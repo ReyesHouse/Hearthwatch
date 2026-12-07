@@ -30,7 +30,7 @@ it installs. See **Use it from your coding AI** below.
 
 ```sh
 pip install hearthwatch          # Windows: py -3 -m pip install hearthwatch
-hearthwatch-check --version      # should print: hearthwatch 0.3.5 (or newer)
+hearthwatch-check --version      # should print: hearthwatch 0.4.0 (or newer)
 ```
 
 No other packages come with it: Hearthwatch uses only Python's standard library.
@@ -200,6 +200,11 @@ behind text extensions.
 **Tip for agent setups:** make it a rule that your agents run `check_repo` before installing anything new, and
 stop on RED **and on INCOMPLETE or error**. That one habit stops the known "paste this line" tricks it has rules for.
 
+**For programs (CI, agents, dashboards):** add `--json` for one JSON object instead of text: `verdict`, `exit`,
+`files`, `read`, `not_read`, `green_with_notes`, `known_okay` and `findings` (severity, rule, file, line, why). Repo
+text stays out unless `--show-text` is also given. Refused links and errors come back as JSON too (`"verdict":
+"REFUSED"` / `"ERROR"`, exit 3), so a program never has to parse prose.
+
 By default it prints only the rule, file and line, **never text from the repo**: an agent reading the output would
 otherwise read the very injection it caught. A person can add `--show-text` to see the lines.
 
@@ -281,12 +286,23 @@ test keys as known-okay in `keys.allowlist` (`[{"fp", "reason", "review"}]`).
   of its reports somewhere else.
 - GREEN never means "safe". It means "no known trick found".
 
+### The kennel: every trick that ever fooled it (since 0.4.0)
+
+`tests/kennel.json` holds every trick that once got a wrong GREEN, as inert text with the verdict it must get now
+(RED or INCOMPLETE), plus ordinary repos that must stay GREEN and honest install hooks that must stay YELLOW. Nothing
+in it is ever run. `python3 -I tests/run_kennel.py` checks them all. A release can't publish unless every case
+passes, and each GitHub release carries a `dist-evidence.json`: the exact commit, the wheel and sdist sha256, the
+kennel's own sha256 and every case's result. Found a new trick? Send it (see SECURITY.md) and it joins the kennel.
+
 ### Install-time code (since 0.3.5)
 
 A project that builds with **its own** build backend (`backend-path` in pyproject.toml) runs its own code when
 installed from source. That is MEDIUM on its own and HIGH (RED) when the backend file runs commands or reaches
 the network. Build tools themselves (setuptools, flit) ship their own backend, so they come back RED: read it and
-decide. The path folding for secrets reads Python only; other languages still need the literal path. It is bounded: a
+decide. Since 0.4.0 the script an npm install hook runs (`node scripts/setup`, `python x.py`) is read too: RED when
+it runs commands, evaluates code or reaches the network; a hook whose script only prints stays YELLOW. Scripts are
+read line by line, not parsed: a module name built from pieces (`require('child_' + 'process')`), a multi-line
+`require(` call, or a `/*` at the start of a line inside a multi-line string can still slip by. The path folding for secrets reads Python only; other languages still need the literal path. It is bounded: a
 Python file too large to fold is listed under `not read` and the verdict is INCOMPLETE, never a silent GREEN. On
 Python 3.10 (no built-in TOML reader) pyproject.toml is read approximately, and escaped key spellings count as
 unparsed (a finding).

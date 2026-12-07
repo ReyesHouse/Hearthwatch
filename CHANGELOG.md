@@ -5,6 +5,24 @@
 
 
 
+## 0.4.0 (2026-12-07)
+
+From an outside tester's ideas after his 0.3.5 retest (thank you):
+
+- **The kennel.** Every trick that ever fooled Hearthwatch is now a permanent inert fixture with the verdict it must
+  get (`tests/kennel.json`, 42 cases: tricks that must be RED with the rule that catches them, ordinary repos that must stay
+  GREEN, honest hooks that must stay YELLOW). The runner checks the kennel file itself, so it can't pass empty.
+  `tests/run_kennel.py` checks it; the test suite fails if any case slips.
+- **`--json`** on `hearthwatch-check`: one JSON object for CI, agents and dashboards. Repo text stays out unless
+  `--show-text`. Refusals and errors are JSON too.
+- **Install hooks are followed to their script.** Hook commands are split like a shell splits them: `cd`, subshells,
+  `npm/yarn/pnpm/bun run` chains, `-r/--require/--import/-m` values and quoted paths are followed, and the scripts
+  they run (any extension, or none) plus up to 3 hops of their local imports are read. Commands, code evaluation or
+  network there makes it RED (0.3.5 left the escaped-hook case YELLOW). A chain deeper than it follows is INCOMPLETE.
+- **Release evidence.** Publishing now requires a passing kennel, and every GitHub release gets `dist-evidence.json`
+  (commit, file hashes, kennel sha256, results) attached.
+- **CI** on every push and pull request: Linux, Windows and macOS, Python 3.10 and 3.12, read-only.
+
 ## 0.3.5 (2026-12-07)
 
 From an outside tester's second round (four inputs that 0.3.4 called GREEN) and a newcomer's read (thank you both):

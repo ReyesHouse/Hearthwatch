@@ -8,7 +8,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from hearthwatch.check_repo import main  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    from hearthwatch.cli import check      # settings errors become JSON with --json, like the installed command
+    sys.argv[0] = "hw_check.py"
+    check()

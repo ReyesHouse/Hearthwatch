@@ -139,8 +139,146 @@ def safe(s: str) -> str:
 NPM_HOOKS = ("preinstall", "install", "postinstall", "prepublish", "preuninstall", "postuninstall", "prepare")
 # what makes a local build backend file install-time code: running commands, importing code, or the network
 PY_EXEC_RE = re.compile(r"\bos\.(system|popen|exec\w*|spawn\w*|fork)\b|from\s+os\s+import\s+[^\n]*\b(system|popen|exec\w*|spawn\w*)\b|"
-                        r"\bsubprocess\b|\bpty\b|\bctypes\b|\bimportlib\b|__import__\s*\(|\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|"
+                        r"\bsubprocess\b|\bpty\b|\bctypes\b|\bimportlib\b|__import__\s*\(|(?<![.\w])exec\s*\(|(?<![.\w])eval\s*\(|(?<![.\w])compile\s*\(|"
                         r"\burllib\b|\brequests\b|\bhttpx\b|\baiohttp\b|http\.client|\bsocket\b|\bftplib\b|\btelnetlib\b")
+# what makes a script an install hook runs (or a file it imports) dangerous: running commands, evaluating code, the network
+_JS_MODS = r"(?:node:)?(?:https?|http2|net|tls|dgram|dns|vm|child_process|worker_threads|axios|undici|node-fetch|got)"
+JS_EXEC_RE = re.compile(r"\bchild_process\b|\bexecSync\b|\bexecFile(?:Sync)?\s*\(|\bspawn(?:Sync)?\s*\(|(?<![.\w])exec\s*\(|"
+                        r"(?<![.\w])eval\s*\(|(?<![.\w])Function\s*\(|\bfetch\s*\(|\bhttps?\.(?:get|request)\s*\(|"
+                        r"require\s*\(\s*['\"]" + _JS_MODS + r"['\"]|from\s+['\"]" + _JS_MODS + r"['\"]|"
+                        r"import\s*\(\s*['\"]" + _JS_MODS + r"['\"]")
+# a file's local imports: require('./x'), import ... from '../x', import('./x'), import './x'
+LOCAL_IMPORT_RE = re.compile(r"(?:require\s*\(\s*|from\s+|import\s*\(\s*|import\s+)['\"](\.{1,2}/[^'\"\n]{1,200})['\"]")
+HOOK_INTERPRETERS = re.compile(r"^(?:node|nodejs|python[0-9.]*|py|tsx|ts-node|bun|deno|sh|bash|zsh|dash)$")
+HOOK_VALUE_FLAGS = {"-r", "--require", "--import", "--loader", "--experimental-loader", "-m"}
+HOOK_EXTS = ("", ".js", ".cjs", ".mjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".py",
+             "/index.js", "/index.cjs", "/index.mjs", "/index.ts", "/__main__.py", "/__init__.py")
+HOOK_CHAIN_MAX = 50       # commands followed through npm/yarn/pnpm/bun run chains per package.json
+HOOK_TARGET_MAX = 300     # referenced files followed per package.json
+IMPORT_HOPS = 3           # local-import hops followed from a hook's script
+IMPORTS_PER_FILE = 20
+
+
+HOOK_RUNNERS = {"npm", "yarn", "pnpm", "bun", "npx"}
+HOOK_TOKENS_MAX = 400
+HOOK_CMD_MAX = 4000
+
+
+def _tokens(cmd: str) -> tuple[list, bool]:
+    """(tokens, truncated): a hook command split the way a shell would (quotes, ; && || | ( ) kept as tokens)."""
+    import shlex
+    cut = len(cmd) > HOOK_CMD_MAX
+    try:
+        lex = shlex.shlex(cmd[:HOOK_CMD_MAX], posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        toks = cmd[:HOOK_CMD_MAX].split()
+    if len(toks) > HOOK_TOKENS_MAX:
+        cut, toks = True, toks[:HOOK_TOKENS_MAX]
+    return toks, cut
+
+
+def _runner_names(cmd: str, scripts: dict) -> list:
+    """Script names a command may run through npm/yarn/pnpm/bun/npx: after a runner word, every token up to the
+    next separator that is one of package.json's own scripts (flags like --silent in between don't hide it)."""
+    toks, _cut = _tokens(cmd)
+    names, live = [], False
+    for t in toks:
+        if t in (";", "&&", "||", "|", "&", "(", ")"):
+            live = False
+        elif t.strip("`$\"'") in HOOK_RUNNERS:
+            live = True
+        elif live and not t.startswith("-") and t not in ("run", "run-script", "install", "add", "ci", "i", "exec"):
+            if isinstance(scripts.get(t), str):
+                names.append(t)
+    return names
+
+
+def _hook_commands(scripts: dict, cmd: str) -> tuple[list, bool]:
+    """([commands], truncated): the hook's command plus every script it reaches through npm/yarn/pnpm/bun run.
+    truncated when the chain is longer than we follow."""
+    scripts = scripts if isinstance(scripts, dict) else {}
+    out, seen, todo, cut = [], set(), [(cmd, 0)], False
+    while todo:
+        c, depth = todo.pop(0)
+        if len(out) >= HOOK_CHAIN_MAX:
+            return out, True
+        out.append(c)
+        for name in _runner_names(c, scripts):
+            if name in seen:
+                continue
+            if depth >= 4:
+                cut = True                       # a further script exists that we did not follow
+                continue
+            seen.add(name)
+            todo.append((scripts[name], depth + 1))
+    return out, cut
+
+
+def _hook_targets(cmd: str, root: str) -> tuple[list, bool]:
+    """([(path, direct)], truncated): repo paths a hook command may run, resolved against the folder the command is
+    in after any `cd` (a cd inside ( ) stays inside it). Every path-like token counts, plus the first argument after
+    an interpreter (node, python, sh, tsx ...) and the values of -r/--require/--import/--loader/-m. direct = it came
+    straight after an interpreter or loader flag (then even a .txt or .md file is what runs). Over-covering is safe:
+    a candidate only matters when a repo file with that name runs commands."""
+    import posixpath
+    toks, cut = _tokens(cmd)
+    base, stack, out, after_interp, want_value = root, [], [], False, None
+
+    def at(rel):
+        p = posixpath.normpath(posixpath.join(base, rel)) if base else posixpath.normpath(rel)
+        return "" if p == "." else p
+
+    k = 0
+    while k < len(toks):
+        t = toks[k]
+        if t in ("(", "$("):
+            stack.append(base)
+            after_interp = False
+            k += 1
+            continue
+        if t == ")":
+            base = stack.pop() if stack else root
+            after_interp = False
+            k += 1
+            continue
+        t = t.strip("`$\"'{}")
+        if t in ("", ";", "&&", "||", "|", "&", "<", ">", ">>", "2>"):
+            after_interp = False
+            k += 1
+            continue
+        if t == "cd" and k + 1 < len(toks):
+            nb = at(toks[k + 1].strip("`$\"'{}"))
+            base = root if (nb.startswith("..") or nb.startswith("/")) else nb
+            k += 2
+            continue
+        if want_value:
+            out.append((at(t.replace(".", "/") if want_value == "-m" else t), True))
+            want_value = None
+            k += 1
+            continue
+        if t.startswith("-"):
+            name, _, val = t.partition("=")
+            if name in HOOK_VALUE_FLAGS:
+                if val:
+                    out.append((at(val.replace(".", "/") if name == "-m" else val), True))
+                else:
+                    want_value = name
+            k += 1
+            continue
+        if HOOK_INTERPRETERS.match(posixpath.basename(t)):
+            after_interp = True
+        elif "://" not in t and len(t) <= 256 and ("/" in t or "." in t or after_interp):
+            out.append((at(t), after_interp))
+            after_interp = False
+        k += 1
+    out = [(p, d) for p, d in out if p]
+    if len(out) > 100:
+        cut, out = True, out[:100]
+    return out, cut
+
+
 # a download written to a file. Every gap is bounded and stops at ; | & so another command's flags never count
 # (curl ... | grep -o x is not curl -o), and a hostile long line can't make the match slow.
 _DLGAP = r"[^\n;|&]{0,400}?"
@@ -473,7 +611,7 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
     # install / build hooks
     if base == "package.json":
         # Read as real JSON, so an escaped key (post\u0069nstall) is the hook it decodes to (an outside tester, Dec 7 2026).
-        hooks = None
+        hooks, sc = None, None
         try:
             pj = json.loads(text)
             sc = pj.get("scripts") if isinstance(pj, dict) else None
@@ -483,22 +621,44 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
         if hooks is None:
             hooks = [(m.group(1), m.group(2)) for m in
                      re.finditer(r'"(preinstall|install|postinstall|prepublish|preuninstall|postuninstall|prepare)"\s*:\s*"([^"]*)"', text)]
+        scripts = sc if isinstance(sc, dict) else {}
+        import posixpath
+        root = posixpath.dirname(path)
         for hook, cmd in hooks:
             at = text.find('"' + hook + '"')
             at = at if at >= 0 else max(text.find('"scripts"'), 0)
+            cmds, chain_cut = _hook_commands(scripts, cmd)      # follows npm/yarn/pnpm/bun run chains
+            joined = "\n".join(cmds)
             sev = "medium"                       # a plain hook is common; downloads/decoding make it critical below
-            if hook == "prepare" and re.search(r"husky|tsc|build", cmd):
+            if hook == "prepare" and all(re.search(r"husky|tsc|build", c) for c in cmds):   # the whole chain is build steps
                 sev = "low"
-            if re.search(r"curl|wget|node\s+-e|python[0-9.]*\s+-c|base64|eval|\bnc\b", cmd) or SENS_RE.search(cmd):
+            if re.search(r"curl|wget|node\s+-e|python[0-9.]*\s+-c|base64|eval|\bnc\b", joined) or SENS_RE.search(joined):
                 sev = "critical"
             finding(out, sev, "install-hook", path, text[:at].count("\n") + 1, f"npm '{hook}' runs on install", f'"{hook}": "{cmd}"'[:300])
+            if marks is not None:
+                targets = marks.setdefault("hooktargets", [])
+                done = marks.setdefault("hookseen", set())
+                for c in cmds:
+                    found, tcut = _hook_targets(c, root)
+                    chain_cut = chain_cut or tcut
+                    for t, direct in found:
+                        if (path, hook, t, direct) in done:
+                            continue
+                        if sum(1 for x in done if x[0] == path) >= HOOK_TARGET_MAX:
+                            chain_cut = True
+                            break
+                        done.add((path, hook, t, direct))
+                        targets.append((hook, [t + e for e in HOOK_EXTS], path, direct))
+                if chain_cut and len(marks.setdefault("gaps", [])) < 50:
+                    marks["gaps"].append(f"{safe(path)}: install hooks only partly followed (too many scripts or files)")
     if base == "pyproject.toml":
         # A local PEP 517 backend (backend-path) means installing runs this repository's own code (an outside tester, Dec 7 2026).
         pep = _pep517(text)
         if pep is None:
             finding(out, "medium", "unparsed-manifest", path, 1, "pyproject.toml is not valid TOML: its build steps could not be checked reliably")
         elif pep[0]:
-            finding(out, "medium", "install-hook", path, 1, f"builds with code from this repository (local build backend '{safe(pep[1] or '?')[:60]}')")
+            shown_be = pep[1] if pep[1] and re.fullmatch(r"[A-Za-z0-9_.:-]{1,60}", pep[1]) else "(unusual name)"
+            finding(out, "medium", "install-hook", path, 1, f"builds with code from this repository (local build backend '{shown_be}')")
             if marks is not None:
                 marks.setdefault("backend", []).append(_backend_files(path, pep[0], pep[1]))
     if base == "setup.py":
@@ -568,6 +728,35 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
         shellish = ext in SHELL_EXT or base.lower() in ("makefile", "justfile", "dockerfile") or text.startswith("#!")
         if cut and shellish and marks is not None:
             marks.setdefault("gaps", []).append(f"{safe(path)}: only partly checked for downloads run later (very long line or too many downloads)")
+    if marks is not None:                        # any text file can be what an install hook runs (any extension, or none)
+        ex = marks.setdefault("docexec" if is_doc else "anyexec", {})
+        imps = marks.setdefault("imports", {})
+        mine = []
+        js_ext = (".js", ".cjs", ".mjs", ".ts", ".mts", ".cts", ".jsx", ".tsx")
+        is_js, is_py = ext in js_ext, ext in (".py", ".pyw")
+        langs = (JS_EXEC_RE,) if is_js else (PY_EXEC_RE,) if is_py else (JS_EXEC_RE, PY_EXEC_RE)
+        comment = ("//",) if is_js else ("#",) if is_py else ("//", "#")
+        in_block = False
+        for i, ln in enumerate(lines, 1):
+            s = ln.strip()
+            # Skip only what is surely a comment, and never cut text out of a line that is checked (a "/*" inside a
+            # string must not hide code). A line inside a /* block that starts on its own line is skipped until */.
+            if not is_py:
+                if in_block:
+                    if "*/" not in s:
+                        continue
+                    s, in_block = s.split("*/", 1)[1].strip(), False
+                if s.startswith("/*") and "*/" not in s:
+                    in_block = True
+                    continue
+            if not s or s.startswith(comment):
+                continue
+            if path not in ex and len(ex) < 100_000 and any(rx.search(s) for rx in langs):
+                ex[path] = (i, ln[:140])
+            if not is_doc and len(mine) < IMPORTS_PER_FILE and ("require" in s or "import" in s or "from" in s):
+                mine.extend(m.group(1) for m in LOCAL_IMPORT_RE.finditer(s))
+        if mine and len(imps) < 100_000:
+            imps[path] = mine[:IMPORTS_PER_FILE]
     # every line of code that names a secret file, and every real network call: scan() pairs them across
     # the whole repo. The path and the open() may sit on different lines, so naming the file is enough.
     if marks is not None and (ext in CODE_EXT or base.lower() in ("makefile", "justfile")):
@@ -969,6 +1158,33 @@ LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 MAX_FINDINGS = 5000
 
 
+def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | None = None):
+    """(path, (line, text)) for the first file reached from a hook's candidates that runs commands, following local
+    imports up to IMPORT_HOPS hops; None when nothing reached does. direct_docs: text/doc files that count only
+    when an interpreter was pointed straight at them (node setup.txt)."""
+    import posixpath
+    frontier = [c for c in cands]
+    seen = set()
+    for hop in range(IMPORT_HOPS + 1):
+        nxt = []
+        for c in frontier:
+            if c in seen or len(seen) > 2000:
+                continue
+            seen.add(c)
+            if c in anyexec:
+                return c, anyexec[c]
+            if hop == 0 and direct_docs and c in direct_docs:
+                return c, direct_docs[c]
+            for spec in imports.get(c, []):
+                t = posixpath.normpath(posixpath.join(posixpath.dirname(c), spec))
+                if not t.startswith(".."):
+                    nxt.extend(t + e for e in HOOK_EXTS)
+        frontier = nxt
+        if not frontier:
+            break
+    return None
+
+
 def scan(source, allow: list | None = None, today: str | None = None) -> dict:
     import hashlib
     from datetime import date
@@ -1000,6 +1216,15 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
         if hit:
             finding(findings, "high", "install-time-code", hit[0], hit[1][0],
                     "the local build backend runs code or reaches the network at install", hit[1][1])
+    flagged = set()
+    for hook, cands, _pj, direct in marks.get("hooktargets", []):   # the script an install hook runs, and what it imports
+        hit = _hook_hit(cands, marks.get("anyexec", {}), marks.get("imports", {}),
+                        marks.get("docexec", {}) if direct else {})
+        if hit and (hook, hit[0]) not in flagged:
+            flagged.add((hook, hit[0]))
+            finding(findings, "high", "install-hook-script", hit[0], hit[1][0],
+                    f"the script npm '{hook}' runs at install (or a file it imports) runs commands or reaches the network",
+                    hit[1][1])
     if cut:
         skipped.append(f"secret-file pairing stopped after {SECRET_MARK_MAX} lines: the rest was not paired")
         gaps += 1
@@ -1013,11 +1238,47 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
     return {"files": n, "read": read, "skipped": skipped, "findings": findings, "verdict": v}
 
 
+JSON_SCHEMA = 1
+
+
+def result_json(res: dict, label: str, show_text: bool = False) -> dict:
+    """The result as plain data. Repo text stays out unless show_text, exactly like the text output."""
+    shown = [f for f in res["findings"] if not f.get("allowed")]
+    order = {s: i for i, s in enumerate(reversed(SEV))}
+    return {
+        **_json_base(label), "truncated": len(shown) > 5000,
+        "verdict": res["verdict"], "exit": {"GREEN": 0, "YELLOW": 1, "RED": 2, "INCOMPLETE": 4}[res["verdict"]],
+        "green_with_notes": res["verdict"] == "GREEN" and bool(shown or res["skipped"]),
+        "files": res["files"], "read": res["read"], "not_read": list(res["skipped"]),
+        "known_okay": len(res["findings"]) - len(shown),
+        "findings": [{"severity": f["sev"], "rule": f["rule"], "file": f["file"], "line": f["line"], "why": f["why"],
+                      **({"text": f["text"]} if show_text and f["text"] else {})}
+                     for f in sorted(shown, key=lambda f: (order[f["sev"]], f["file"], f["line"]))[:5000]],
+    }
+
+
+def _json_base(target: str = "") -> dict:
+    try:
+        from hearthwatch import __version__
+    except ImportError:                          # a standalone copy of this file
+        __version__ = "standalone"
+    return {"schema": JSON_SCHEMA, "tool": "hearthwatch", "version": __version__, "target": safe(str(target))[:200]}
+
+
+def _emit_json(obj: dict) -> None:
+    import json as _json
+    print(_json.dumps(obj, ensure_ascii=True, sort_keys=True))
+
+
 def main(argv: list[str]) -> int:
     show_text = "--show-text" in argv            # repo text is untrusted: off by default (agents read this output)
-    argv = [a for a in argv if a != "--show-text"]
+    as_json = "--json" in argv                    # one JSON object on stdout, for CI and other programs
+    argv = [a for a in argv if a not in ("--show-text", "--json")]
     if len(argv) != 1:
-        print(__doc__)
+        if as_json:
+            _emit_json({**_json_base(), "verdict": "ERROR", "exit": 3, "reason": "expected one link or folder"})
+        else:
+            print(__doc__)
         return 3
     target = argv[0]
     tmp = None
@@ -1032,7 +1293,10 @@ def main(argv: list[str]) -> int:
         else:
             bad = check_url(target)
             if bad:
-                print(f"REFUSED: {bad}")
+                if as_json:
+                    _emit_json({**_json_base(target), "verdict": "REFUSED", "exit": 3, "reason": bad})
+                else:
+                    print(f"REFUSED: {bad}")
                 return 3
             tmp = tempfile.mkdtemp(prefix="hg-check-")
             env = _clean_env(tmp)
@@ -1049,7 +1313,10 @@ def main(argv: list[str]) -> int:
             why = ": git took too long (time limit reached)"
         elif isinstance(exc, subprocess.SubprocessError):
             why = ": git could not be started on this machine (process limits or permissions)"   # fixed wording; git's raw text can be attacker-chosen
-        print(f"ERROR: could not check {safe(target)[:200]}: {type(exc).__name__}{why}")
+        if as_json:
+            _emit_json({**_json_base(target), "verdict": "ERROR", "exit": 3, "reason": f"{type(exc).__name__}{why}"})
+        else:
+            print(f"ERROR: could not check {safe(target)[:200]}: {type(exc).__name__}{why}")
         return 3
     finally:
         if tmp:
@@ -1057,6 +1324,10 @@ def main(argv: list[str]) -> int:
     order = {s: i for i, s in enumerate(reversed(SEV))}
     shown = [f for f in res["findings"] if not f.get("allowed")]
     meaning = MEANING["GREEN_WITH_NOTES"] if res["verdict"] == "GREEN" and (shown or res["skipped"]) else MEANING[res["verdict"]]
+    code = {"GREEN": 0, "YELLOW": 1, "RED": 2, "INCOMPLETE": 4}[res["verdict"]]
+    if as_json:
+        _emit_json(result_json(res, safe(label), show_text))
+        return code
     print(f"{res['verdict']}: {safe(label)}  ({meaning})")
     print(f"  checked: {res['read']} of {res['files']} files read, nothing run; binary files are checked by type, not content")
     known = len(res["findings"]) - len(shown)
@@ -1072,7 +1343,7 @@ def main(argv: list[str]) -> int:
     if res["skipped"]:
         print(f"  not read: {len(res['skipped'])} ({'; '.join(res['skipped'][:5])}{' ...' if len(res['skipped']) > 5 else ''})")
     print("  GREEN means no KNOWN trick was found, never a promise. RED = stop and have a person look.")
-    return {"GREEN": 0, "YELLOW": 1, "RED": 2, "INCOMPLETE": 4}[res["verdict"]]
+    return code
 
 
 if __name__ == "__main__":

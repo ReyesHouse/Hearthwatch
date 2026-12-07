@@ -23,7 +23,15 @@ def _version_asked() -> bool:
 def check() -> None:
     if _version_asked():
         return
-    from hearthwatch.check_repo import main
+    try:
+        from hearthwatch.check_repo import main
+    except SystemExit as exc:                     # the settings file could not be read (message already on stderr)
+        if "--json" in sys.argv[1:]:
+            import json
+            from hearthwatch import __version__
+            print(json.dumps({"schema": 1, "tool": "hearthwatch", "version": __version__, "target": "",
+                              "verdict": "ERROR", "exit": 3, "reason": "settings could not be read"}, sort_keys=True))
+        raise SystemExit(3) from exc
     sys.exit(main(sys.argv[1:]))
 
 

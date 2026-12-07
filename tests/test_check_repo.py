@@ -782,5 +782,59 @@ class TestReviewRound035d(unittest.TestCase):
         self.assertTrue(all(len(s) <= 200 for _l, s in hits))
 
 
+
+class TestJsonAndHookScripts040(unittest.TestCase):
+    """0.4.0: machine-readable output, and the script an install hook runs (Dec 7 2026)."""
+
+    def _json(self, argv, res):
+        import io, json, contextlib
+        from unittest import mock
+        buf = io.StringIO()
+        with mock.patch.object(cr, "scan", return_value=res), mock.patch.object(cr.os.path, "isdir", return_value=True), \
+                mock.patch.object(cr, "files_from_folder", return_value=iter([])), contextlib.redirect_stdout(buf):
+            code = cr.main(argv)
+        out = buf.getvalue().strip().splitlines()
+        self.assertEqual(len(out), 1)
+        return code, json.loads(out[0])
+
+    def test_json_shape_and_exit(self):
+        f = {"sev": "high", "rule": "download-and-run", "file": "a.sh", "path": "a.sh", "line": 2, "why": "w", "text": "curl x | sh"}
+        code, d = self._json(["somefolder", "--json"], {"files": 2, "read": 1, "skipped": ["b: x"], "findings": [f], "verdict": "RED"})
+        self.assertEqual(code, 2)
+        self.assertEqual((d["verdict"], d["exit"], d["schema"], d["read"], d["files"]), ("RED", 2, 1, 1, 2))
+        self.assertEqual(d["not_read"], ["b: x"])
+        self.assertEqual(d["findings"][0]["rule"], "download-and-run")
+        self.assertNotIn("text", d["findings"][0])            # repo text stays out by default
+
+    def test_json_text_only_on_request(self):
+        f = {"sev": "low", "rule": "r", "file": "a", "path": "a", "line": 1, "why": "w", "text": "t"}
+        _c, d = self._json(["x", "--json", "--show-text"], {"files": 1, "read": 1, "skipped": [], "findings": [f], "verdict": "GREEN"})
+        self.assertEqual(d["findings"][0]["text"], "t")
+        self.assertTrue(d["green_with_notes"])
+
+    def test_json_refused_link(self):
+        import io, json, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = cr.main(["http://example.invalid/x", "--json"])
+        d = json.loads(buf.getvalue())
+        self.assertEqual((code, d["verdict"], d["exit"]), (3, "REFUSED", 3))
+
+    def test_hook_script_that_spawns_is_red(self):
+        res = _mem({"package.json": '{"scripts": {"postinstall": "node scripts/setup"}}',
+                    "scripts/setup.js": "const { execSync } = require('child_process');\nexecSync('id');\n"})
+        self.assertIn("install-hook-script", _rules(res))
+        self.assertEqual(res["verdict"], "RED")
+
+    def test_hook_script_with_network_is_red(self):
+        res = _mem({"package.json": '{"scripts": {"install": "cd x && node ./i.mjs"}}',
+                    "x/i.mjs": "await fetch('https://example.invalid')\n"})
+        self.assertEqual(res["verdict"], "RED")
+
+    def test_harmless_hook_script_stays_yellow(self):
+        res = _mem({"package.json": '{"scripts": {"postinstall": "node notice.js"}}', "notice.js": "console.log('hi')\n"})
+        self.assertEqual(res["verdict"], "YELLOW")
+
+
 if __name__ == "__main__":
     unittest.main()
