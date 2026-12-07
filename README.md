@@ -1,5 +1,7 @@
 <p align="center"><img src="docs/banner.jpg" alt="A warm room on a stormy night: a small server with a green light on the desk, a lighthouse beam through the rainy window" width="100%"></p>
 
+<p align="center"><a href="https://github.com/ReyesHouse/Hearthwatch/actions/workflows/ci.yml"><img src="https://github.com/ReyesHouse/Hearthwatch/actions/workflows/ci.yml/badge.svg?branch=main" alt="tests on Linux, Windows and macOS"></a></p>
+
 # Hearthwatch
 
 Hearthwatch checks code before you install it, looks for keys you still use in git history, and (on a Linux
@@ -294,6 +296,36 @@ test keys as known-okay in `keys.allowlist` (`[{"fp", "reason", "review"}]`).
 in it is ever run. `python3 -I tests/run_kennel.py` checks them all. A release can't publish unless every case
 passes, and each GitHub release carries a `dist-evidence.json`: the exact commit, the wheel and sdist sha256, the
 kennel's own sha256 and every case's result. Found a new trick? Send it (see SECURITY.md) and it joins the kennel.
+
+### How to verify a release
+
+Every GitHub release from 0.4.0 has a `dist-evidence.json` attached, written by the release job right after it
+builds the files and runs the kennel. From 0.4.1 the kennel runs against the built wheel installed in a clean
+environment, and the file says so (`"kennel_tested": "installed wheel"`); 0.4.0 tested the source folder.
+
+To check the wheel PyPI serves **before** you install it:
+
+```sh
+# 1. the release's evidence, and the wheel PyPI serves for that version
+curl -fsSLO https://github.com/ReyesHouse/Hearthwatch/releases/download/v0.4.1/dist-evidence.json
+python3 -m pip download --no-deps --only-binary=:all: hearthwatch==0.4.1 -d hw-files   # wheel only: never builds a source archive
+# 2. its sha256 must equal the wheel's entry under "files_sha256" in dist-evidence.json
+sha256sum hw-files/*.whl                     # macOS: shasum -a 256 hw-files/*.whl
+# 3. install that exact checked file
+python3 -m pip install --no-deps hw-files/hearthwatch-0.4.1-py3-none-any.whl
+```
+
+On Windows use `curl.exe` (in PowerShell plain `curl` is a different command), `py -3` instead of `python3`,
+and `certutil -hashfile hw-files\hearthwatch-0.4.1-py3-none-any.whl SHA256` to get the hash.
+
+Also in the file: `"verdict": "PASS"`, `"commit"` (it must be the commit the tag points to), `"kennel_passed"`
+equal to `"kennel_cases"`, and every case's result. `files_sha256` lists the wheel and the source archive; pip
+downloads the wheel. A mismatch: don't install it, and tell us (see SECURITY.md).
+
+**What this does not prove.** The evidence is an unsigned file made by the same GitHub Actions workflow that
+builds and publishes. It shows that the file PyPI serves is the one that job built and tested; it can't show that this
+repository, its maintainers' accounts or the workflow itself were not compromised. To trust less, check out the
+commit and run `python3 -I tests/run_kennel.py` yourself.
 
 ### Install-time code (since 0.3.5)
 
