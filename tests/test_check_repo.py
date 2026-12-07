@@ -723,8 +723,10 @@ class TestReviewRound035b(unittest.TestCase):
     def test_deep_chain_inside_multiline_fstring_does_not_crash(self):
         inner = " + ".join(["'a'"] * 3000)
         res = _mem({"a.py": 'x = f"""\n{' + inner + '}\n"""\n'})
-        self.assertEqual(res["verdict"], "INCOMPLETE")      # no crash; too deep to fold is a named gap
-        self.assertTrue(any("nested too deeply" in s for s in res["skipped"]))
+        # no crash. Where the parser has room it reads it (GREEN/YELLOW); where it does not, the gap is named
+        deep = any("nested too deeply" in s for s in res["skipped"])
+        self.assertEqual(res["verdict"] == "INCOMPLETE", deep)
+        self.assertIn(res["verdict"], ("GREEN", "YELLOW", "INCOMPLETE"))
 
 
 
