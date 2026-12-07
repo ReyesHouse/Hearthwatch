@@ -32,7 +32,7 @@ it installs. See **Use it from your coding AI** below.
 
 ```sh
 pip install hearthwatch          # Windows: py -3 -m pip install hearthwatch
-hearthwatch-check --version      # should print: hearthwatch 0.4.1 (or newer)
+hearthwatch-check --version      # should print: hearthwatch 0.5.0 (or newer)
 ```
 
 No other packages come with it: Hearthwatch uses only Python's standard library.
@@ -333,9 +333,13 @@ A project that builds with **its own** build backend (`backend-path` in pyprojec
 installed from source. That is MEDIUM on its own and HIGH (RED) when the backend file runs commands or reaches
 the network. Build tools themselves (setuptools, flit) ship their own backend, so they come back RED: read it and
 decide. Since 0.4.0 the script an npm install hook runs (`node scripts/setup`, `python x.py`) is read too: RED when
-it runs commands, evaluates code or reaches the network; a hook whose script only prints stays YELLOW. Scripts are
-read line by line, not parsed: a module name built from pieces (`require('child_' + 'process')`), a multi-line
-`require(` call, or a `/*` at the start of a line inside a multi-line string can still slip by. The path folding for secrets reads Python only; other languages still need the literal path. It is bounded: a
+it runs commands, evaluates code or reaches the network; a hook whose script only prints stays YELLOW. Since 0.5.0
+`setup.py`, a local build backend and a hook's Python script are followed into the repo's own modules they import
+(`import helper`, `from . import x`, packages and their `__init__.py`; Python files are read with Python's own
+parser), like JavaScript `require('./x')`, up to 3 levels. Other scripts are read line by line, not parsed: a
+module name built from pieces (`require('child_' + 'process')`), a multi-line `require(` call, or a `/*` at the
+start of a line inside a multi-line string can still slip by. Two things ARE read across lines since 0.5.0: an `eval(`/`exec(` decode-and-run split over
+up to three lines, and an agent or tool-description sentence wrapped over two. The path folding for secrets reads Python only; other languages still need the literal path. It is bounded: a
 Python file too large to fold is listed under `not read` and the verdict is INCOMPLETE, never a silent GREEN. On
 Python 3.10 (no built-in TOML reader) pyproject.toml is read approximately, and escaped key spellings count as
 unparsed (a finding).
@@ -347,20 +351,31 @@ It does not trace data, so it is deliberately broad: SSH clients and cloud tools
 places it names and decide. An allowlist entry for it is tied to the file that names the secret; if a new
 network call appears somewhere else later, the entry still covers it, so review it on its date.
 
-### Known limits of 0.1 (honest list, from eight outside review rounds)
+### Known limits (honest list, from outside review rounds since 0.1)
 
 Before release an outside model reviewed this code eight times, each round hunting for any way a check could report
-GREEN, NO or complete while wrong. Each round's findings were fixed and tested (97 tests). The last rounds were finding
+GREEN, NO or complete while wrong. Each round's findings were fixed and tested, and since 0.4.0 every trick that
+fooled it is a kennel case (91 in 0.5.0). Rounds keep finding
 ever rarer corners (an unusual `node` option, a key glued to an accented letter in a file name), so more will exist.
 When a check cannot be sure, it is built to say UNKNOWN or INCOMPLETE rather than guess; please report any case where
 it does not.
 
 
-- `check_repo`: binary files are not read as text (programs hidden behind text extensions are still flagged);
+- `check_repo`: binary files are not read as text (programs hidden behind text extensions are still flagged; a
+  mostly-text file with a few NUL bytes is read and the NUL is reported, since 0.5.0); a workflow that sends a
+  secret is YELLOW, not RED, because workflows run in the repo's own CI, not on your machine;
   `.git`, `node_modules` and `__pycache__` folders are skipped in local-folder mode; linked files and folders are
   named, not followed; on non-Linux systems local folders are read by path, without the Linux directory-handle
   protection. File names are shown escaped and truncated, but a hostile name can still be odd prose. Treat all
   output as data.
+- `check_repo` install-time code (since 0.5.0): Python is read with its own parser, but names passed around at
+  run time are not followed (`o = os; o.system(...)`, `f = eval`, `from os import *`). A command substitution
+  inside double quotes (`"$(sh -c ...)"`) is not read for inline-code flags; it still keeps a `prepare` hook
+  from counting as a plain build step, so it stays at least YELLOW. Any `getattr(os, ...)` in install-time Python
+  counts as running code, even a harmless one.
+  A Python file with a name of more than 2000 dotted parts (or a bare list of over 2000 `1.` `2.` lines
+  with nothing between them) is not parsed, because Python's own parser can take minutes on it; its imports
+  become a gap (INCOMPLETE), never a pass.
 - `scan`: Node packages come from the lockfile, so aliased or linked packages and a stale lockfile can mislead;
   services started through opaque wrapper scripts can't be traced (traceable runtimes that can't be resolved are
   reported), and a `PYTHONPATH` set in an `EnvironmentFile` is not read. OSV severity is read from the GitHub label

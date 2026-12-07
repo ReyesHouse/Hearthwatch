@@ -1,9 +1,35 @@
 # Changelog
 
+## 0.5.0 (2026-12-07)
 
+An outside reviewer ran 13 inert probes against 0.4.1: 11 came back GREEN and 2 YELLOW. Then it reviewed the fixes
+five more times and found more ways around them (and two false REDs the fixes caused), until it approved. Every trick is a kennel case now (91 in all, plus honest look-alikes
+that must stay calm), and the 0.4.1 code fails 37 of them. Thank you, reviewer.
 
-
-
+- **A NUL byte no longer hides a text file.** One NUL at the top made an agent file or shell script look binary and
+  skip every check, while AI readers and bash still read it. Mostly-text files are read with the NULs removed, and
+  the NUL itself is reported (`nul-in-text`: HIGH in agent, shell, shebang, workflow, MCP and manifest files,
+  medium in other code). A NUL anywhere in the file counts, not only near the start.
+- **Install hooks with inline code** are critical: the interpreter's own flags are read like the interpreter reads
+  them (`node -pe`, `node --input-type module -e`, `python3 -cCODE`, `sh +e -c`, `perl -le`), while flags meant for a script
+  (`node build.js -e prod`) or a tool (`tsc -p`) are not. A `prepare` hook is low only when every `&&` step is a
+  known build or cleanup tool with no newline, so `# build` in a comment no longer downgrades it.
+- **`npm run X` also runs `preX` and `postX`**, and `prepack`/`postpack`/`preprepare`/`postprepare` count as hooks.
+- **`setup.py`** uses the full Python check (`from subprocess import run`, `os.popen` were missed) and, like a local
+  build backend and a hook's Python script, is followed into the repo's own modules it imports. Imports are read
+  with Python's own parser (comments, `;`, blocks and parentheses), packages run their `__init__.py`, absolute
+  imports resolve from the script's folder, the repo root and `backend-path`, and a repo folder named like the
+  standard library (`html/`) is followed too. A file that imports more than is kept, or a script skipped as
+  binary, is a gap (INCOMPLETE), never a pass.
+- **Workflows sending a secret over the network** (`curl ... ${{ secrets.X }}`) are flagged (`gha-secret-sent`,
+  medium: it runs in the repo's CI, not on your machine).
+- **Commands split over lines**: `curl ... \` then `| sh`; a trailing `|` (also before a comment, blank or comment
+  lines); a workflow `run:` continued with `\`; an injection sentence wrapped onto the next line; `eval(` with
+  `atob(` on the next line.
+- **A hostile file can't stall the check.** Every new pattern was stress-tested with worst-case files and is
+  linear; import reading has hard limits that turn into a gap (INCOMPLETE), never a pass. One dotted name
+  with thousands of parts, which took Python's own parser 24 s in 0.4.1, is now a gap read in under a second.
+- `--version` works on all three commands; README and CHANGELOG tidied.
 
 ## 0.4.1 (2026-12-07)
 

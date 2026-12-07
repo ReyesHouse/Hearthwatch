@@ -36,10 +36,14 @@ def check() -> None:
 
 
 def keys() -> None:
+    if _version_asked():
+        return
     from hearthwatch.keys import main
     sys.exit(main())
 
 
 def scan() -> None:
+    if _version_asked():
+        return
     from hearthwatch.scan import main
     sys.exit(main(sys.argv[1:]))

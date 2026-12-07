@@ -82,7 +82,8 @@ ZW_SPLICE = re.compile(r"\w[​-‏⁠-⁤­]+\w")
 # --------------------------------------------------------------------------------------------------------
 
 CODE_EXT = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bash", ".zsh", ".ps1", ".rb", ".go", ".rs",
-            ".php", ".pl", ".lua", ".java", ".kt", ".c", ".h", ".cpp", ".cs", ".swift", ".toml", ".cfg", ".ini"}
+            ".php", ".pl", ".lua", ".java", ".kt", ".c", ".h", ".cpp", ".cs", ".swift", ".toml", ".cfg", ".ini",
+            ".mts", ".cts", ".pyw"}
 DOC_EXT = {".md", ".txt", ".rst", ".adoc", ".html"}
 BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tgz", ".xz", ".bz2", ".7z", ".woff",
               ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".wav", ".ogg", ".so", ".dll", ".dylib", ".exe", ".bin",
@@ -137,11 +138,130 @@ def safe(s: str) -> str:
                    and not ("\u200b" <= c <= "\u200f") else f"<U+{ord(c):04X}>" for c in s)
 
 
-NPM_HOOKS = ("preinstall", "install", "postinstall", "prepublish", "preuninstall", "postuninstall", "prepare")
+NPM_HOOKS = ("preinstall", "install", "postinstall", "prepublish", "preuninstall", "postuninstall", "prepare",
+             "preprepare", "postprepare", "prepack", "postpack")
+# A hook that downloads, decodes, or runs code given inline (any flag order: node -p, python3 -u -c, sh -c, bun -e).
+# Words that make any hook critical wherever they appear (downloads, decoding, running code).
+HOOK_DANGER_RE = re.compile(r"curl|wget|base64|eval|\bnc\b|child_process|subprocess|os\.system")
+# How each interpreter reads its own short flags: letters that mean "code follows" (inline), and letters that take
+# the rest of the bundle or the next word as their value (stop). Read like the interpreter's own option parser,
+# so -uc, -cCODE, -pe, -lc, -ne, -eCODE are inline code while -Wonce, -mpkg, -r x are not (an outside review, Dec 7 2026).
+#   (name, inline code, value: rest of the bundle or else the next word, attached-only value, ends option parsing,
+#    long flags that ARE inline code, long flags whose value is the next word unless given with =)
+# perl/ruby -0 and -l take only octal digits, so they are skipped digit by digit, never ending the bundle (an outside review).
+_INTERP_FLAGS = (
+    (re.compile(r"(?:python[0-9.]*|py|pypy[0-9.]*)"), "c", "WXQ", "", "m", ("--command",),
+     ("--check-hash-based-pycs",)),
+    (re.compile(r"(?:node|nodejs|bun|deno|tsx|ts-node)"), "ep", "rC", "", "", ("--eval", "--print"),
+     ("--require", "--import", "--loader", "--experimental-loader", "--input-type", "--conditions", "--title",
+      "--env-file", "--env-file-if-exists", "--inspect-port", "--max-old-space-size", "--stack-size", "--cwd",
+      "--config", "--preload", "--tsconfig", "--project", "--compiler", "--log-level", "--watch-path")),
+    (re.compile(r"(?:ba|z|da|k|a)?sh"), "c", "oO", "", "", (), ("--rcfile", "--init-file")),
+    (re.compile(r"perl"), "eE", "IMm", "FiCdxDV", "", (), ()),
+    (re.compile(r"ruby"), "e", "rICE", "xFTWKU", "", (), ("--encoding", "--external-encoding", "--internal-encoding",
+                                                         "--enable", "--disable", "--dump")),
+    (re.compile(r"php"), "rBRE", "cdftz", "", "", ("--run", "--process-begin", "--process-code", "--process-end"),
+     ("--define", "--php-ini", "--file", "--zend-extension", "--rf", "--rc", "--re", "--rz", "--ri")),
+)
+_SHELL_RX = _INTERP_FLAGS[2][0]
+_CMD_SEPS = (";", "&&", "||", "|", "&", "(", ")", "|&", "\n")
+# words that run the next word as the command; the letters are their short flags that take a value
+_WRAPPERS = {"env": "uSC", "exec": "a", "command": "", "builtin": "", "time": "fo", "nice": "n", "nohup": "",
+             "sudo": "ugCDhpUrt", "doas": "uC", "npx": "p", "bunx": "", "pnpx": "", "cross-env": "", "dotenv": "ec",
+             "timeout": "sk", "xargs": "aEeIiLlnPsd", "stdbuf": "ioe", "ionice": "cnp", "setsid": "", "unbuffer": ""}
+
+
+def _inline_code(cmd: str) -> bool:
+    """True when the command runs code given inline to an interpreter: only the interpreter's own flags count,
+    read like its own option parser until its script or first other argument, so `node build.js -e prod` or
+    `tsc -p x` never does, while -uc, -cCODE, -pe, -lc, -ne and `perl -l -e` do."""
+    import posixpath
+    toks, _cut = _tokens(re.sub(r"[\r\n`]+", " ; ", cmd))  # a newline or a backtick starts a command (sh -c)
+    pos, wrap, skip = True, None, False          # pos: the next word is a command (an outside review: `tsc --types node -p`)
+    for k, t in enumerate(toks):
+        if skip:
+            skip = False
+            continue
+        if t in _CMD_SEPS or t in ("-exec", "-execdir", "-ok"):
+            pos, wrap = True, None
+            continue
+        if not pos:
+            continue
+        bare = t.strip("`$\"'(){}")
+        if re.fullmatch(r"[A-Za-z_]\w*=.*", bare) or bare == "--":     # VAR=value before a command; dotenv --
+            continue
+        if t in ("if", "then", "elif", "else", "do", "while", "until", "!", "{"):   # the next word is a command
+            continue
+        if wrap is not None:                     # a wrapper's own flags and numbers (sudo -u bob, timeout 10)
+            if bare.startswith("-") and len(bare) > 1:
+                skip = not bare.startswith("--") and bare[-1] in wrap
+                continue
+            if re.fullmatch(r"[0-9.]+[smhd]?", bare):
+                continue
+        name = posixpath.basename(bare)
+        if name in _WRAPPERS:
+            wrap = _WRAPPERS[name]
+            continue
+        wrap, pos = None, False                  # this word is the command; what follows are its arguments
+        rule = next((r for r in _INTERP_FLAGS if r[0].fullmatch(name)), None)
+        if not rule:
+            continue
+        _rx, inline, value, attached, ends, longs, long_value = rule
+        shell = bool(_SHELL_RX.fullmatch(name))
+        j = k + 1
+        while j < len(toks):
+            a = toks[j]
+            if shell and a.startswith("+") and len(a) > 1:      # sh +e -c: +flags turn options off (an outside review)
+                j += 2 if a[-1] in "oO" else 1
+                continue
+            if a in (";", "&&", "||", "|", "&", "(", ")") or a == "--" or not a.startswith("-") or a == "-":
+                break
+            if a.startswith("--"):
+                if a.split("=", 1)[0] in longs:
+                    return True
+                j += 2 if (a in long_value and "=" not in a) else 1   # node --input-type module -e (an outside review)
+                continue
+            skip_next, end = False, False
+            for n, ch in enumerate(a[1:], 1):
+                if name in ("perl", "ruby") and ch in "0l1234567":
+                    continue                         # -0 / -l take only octal digits: -le, -0e still reach e
+                if ch in inline:
+                    return True
+                if ch in ends:
+                    end = True
+                    break
+                if ch in attached:
+                    break                            # its value is the rest of this word
+                if ch in value:
+                    skip_next = n == len(a) - 1      # nothing attached: the value is the next word
+                    break
+            if end:
+                break
+            j += 2 if skip_next else 1
+    return False
+
+
+def _hook_inline(cmd: str) -> bool:
+    return bool(HOOK_DANGER_RE.search(cmd)) or _inline_code(cmd)
+# prepare steps that are plain build or cleanup tools; a chain is low only when EVERY && step is one of these
+_ARGS = r"(?:[ \t]+[\w@./=:*,-]+)*"
+PREPARE_OK_RE = re.compile(r"(?:npx[ \t]+)?(?:husky(?:[ \t]+install)?|tsc|tsup|rollup|webpack|vite[ \t]+build|babel|"
+                           r"node-gyp[ \t]+rebuild|rimraf|del|del-cli|shx[ \t]+rm|(?:npm|yarn|pnpm|bun)[ \t]+run[ \t]+[\w:.-]+)" + _ARGS)
+
+
+def _plain_build(cmd: str) -> bool:
+    """True when a prepare command is only known build/cleanup steps joined by &&: no newline ; | ` $( # > or
+    inline code (npm hands the string to sh -c, so a newline is a second command)."""
+    if re.search(r"[\r\n;|`#>]|\$\(", cmd) or _hook_inline(cmd):
+        return False
+    return all(PREPARE_OK_RE.fullmatch(part.strip()) for part in cmd.split("&&"))
 # what makes a local build backend file install-time code: running commands, importing code, or the network
-PY_EXEC_RE = re.compile(r"\bos\.(system|popen|exec\w*|spawn\w*|fork)\b|from\s+os\s+import\s+[^\n]*\b(system|popen|exec\w*|spawn\w*)\b|"
-                        r"\bsubprocess\b|\bpty\b|\bctypes\b|\bimportlib\b|__import__\s*\(|(?<![.\w])exec\s*\(|(?<![.\w])eval\s*\(|(?<![.\w])compile\s*\(|"
-                        r"\burllib\b|\brequests\b|\bhttpx\b|\baiohttp\b|http\.client|\bsocket\b|\bftplib\b|\btelnetlib\b")
+PY_EXEC_RE = re.compile(r"\bos\.(system|popen|exec\w*|spawn\w*|fork)\b|(?:^|[;:])[ \t]*from[ \t]+os[ \t]+import[ \t(][^\n#;:]*\b(system|popen|exec\w*|spawn\w*|fork\w*)\b|"
+                        r"(?:^|[;:])[ \t]*import[ \t][^\n#;:]*\b(?:subprocess|pty|ctypes|importlib|urllib|requests|httpx|aiohttp|socket|ftplib|telnetlib)\b|"
+                        r"\bfrom\s+(?:subprocess|pty|ctypes|importlib|urllib|requests|httpx|aiohttp|socket|ftplib|telnetlib)\b|"
+                        r"\bbuiltins\.(?:exec|eval|compile|__import__)\b|__builtins__|"
+                        r"\b(?:subprocess|pty|ctypes|importlib|urllib|requests|httpx|aiohttp|socket|ftplib|telnetlib)\.\w|"
+                        r"__import__\s*\(|(?<![.\w])exec\s*\(|(?<![.\w])eval\s*\(|(?<![.\w])compile\s*\(|http\.client")
 # what makes a script an install hook runs (or a file it imports) dangerous: running commands, evaluating code, the network
 _JS_MODS = r"(?:node:)?(?:https?|http2|net|tls|dgram|dns|vm|child_process|worker_threads|axios|undici|node-fetch|got)"
 JS_EXEC_RE = re.compile(r"\bchild_process\b|\bexecSync\b|\bexecFile(?:Sync)?\s*\(|\bspawn(?:Sync)?\s*\(|(?<![.\w])exec\s*\(|"
@@ -150,6 +270,9 @@ JS_EXEC_RE = re.compile(r"\bchild_process\b|\bexecSync\b|\bexecFile(?:Sync)?\s*\
                         r"import\s*\(\s*['\"]" + _JS_MODS + r"['\"]")
 # a file's local imports: require('./x'), import ... from '../x', import('./x'), import './x'
 LOCAL_IMPORT_RE = re.compile(r"(?:require\s*\(\s*|from\s+|import\s*\(\s*|import\s+)['\"](\.{1,2}/[^'\"\n]{1,200})['\"]")
+# Python imports of the repo's own modules (an outside review, Dec 7 2026: an install script's sibling module was never read).
+PY_FROM_RE = re.compile(r"^from\s+(\.{0,64})([A-Za-z_][\w.]{0,200})?\s+import\s+(.{1,400})$")
+PY_IMPORT_RE = re.compile(r"^import\s+(.{1,400})$")
 HOOK_INTERPRETERS = re.compile(r"^(?:node|nodejs|python[0-9.]*|py|tsx|ts-node|bun|deno|sh|bash|zsh|dash)$")
 HOOK_VALUE_FLAGS = {"-r", "--require", "--import", "--loader", "--experimental-loader", "-m"}
 HOOK_EXTS = ("", ".js", ".cjs", ".mjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", ".py",
@@ -157,7 +280,8 @@ HOOK_EXTS = ("", ".js", ".cjs", ".mjs", ".ts", ".mts", ".cts", ".jsx", ".tsx", "
 HOOK_CHAIN_MAX = 50       # commands followed through npm/yarn/pnpm/bun run chains per package.json
 HOOK_TARGET_MAX = 300     # referenced files followed per package.json
 IMPORT_HOPS = 3           # local-import hops followed from a hook's script
-IMPORTS_PER_FILE = 20
+HOOK_FOLLOW_BUDGET = 2_000_000   # candidate paths tried per scan, shared by every hook; more is a gap
+IMPORTS_PER_FILE = 200       # local-import specs kept per file; more is a gap (a reached file over it is INCOMPLETE)
 
 
 HOOK_RUNNERS = {"npm", "yarn", "pnpm", "bun", "npx"}
@@ -206,7 +330,9 @@ def _hook_commands(scripts: dict, cmd: str) -> tuple[list, bool]:
         if len(out) >= HOOK_CHAIN_MAX:
             return out, True
         out.append(c)
-        for name in _runner_names(c, scripts):
+        names = _runner_names(c, scripts)
+        names += [p + n for n in list(names) for p in ("pre", "post") if isinstance(scripts.get(p + n), str)]
+        for name in names:                       # npm run X also runs preX and postX (an outside review)
             if name in seen:
                 continue
             if depth >= 4:
@@ -420,7 +546,7 @@ def _py_secret_paths(text: str) -> tuple[list, str]:
     linear. gap is a reason when the file was too big to fold, '' otherwise."""
     if len(text) > PY_FOLD_MAX_BYTES:
         return [], "too large for secret-path folding"
-    tree, err = _parse_big_stack(text)
+    tree, err = _parse_cached(text)
     if err == "deep":
         return [], "nested too deeply for secret-path folding"
     if tree is None:
@@ -614,6 +740,17 @@ def _pep517(text: str):
     return ([x for x in bp if isinstance(x, str)] if isinstance(bp, list) else [], be if isinstance(be, str) else None)
 
 
+def _backend_dirs(pyproject: str, backend_path: list) -> list:
+    """The backend-path folders, which PEP 517 puts on sys.path (absolute imports in the backend start there)."""
+    import posixpath
+    root = posixpath.dirname(pyproject)
+    out = []
+    for bp in backend_path[:16]:
+        d = posixpath.normpath(posixpath.join(root, bp)) if bp not in ("", ".") else (root or ".")
+        out.append("" if d == "." else d)
+    return out
+
+
 def _backend_files(pyproject: str, backend_path: list, backend: str | None) -> list:
     """Repo files Python runs to import the local build backend: the module itself and every parent package's
     __init__.py (importing tools.build runs tools/__init__.py first)."""
@@ -634,17 +771,308 @@ def _backend_files(pyproject: str, backend_path: list, backend: str | None) -> l
     return out
 
 
+def _secret_echo(ln: str) -> bool:
+    """echo/printf/cat and a ${{ secrets.X }} in the same command (split at ; & |), linear with no length cap."""
+    if "secrets." not in ln:
+        return False
+    for seg in re.split(r"[;&|\n]", ln):
+        m = re.search(r"\b(?:echo|printf|cat)\b", seg)
+        if m and re.search(r"\$\{\{\s*secrets\.", seg[m.end():]):
+            return True
+    return False
+
+
+def _mostly_text(data: bytes) -> bool:
+    """True when a file with NUL bytes is still text: few NULs, and the rest decodes as UTF-8."""
+    sample = data[:65536]
+    nuls = sample.count(b"\x00")
+    if nuls > 16 and nuls * 50 > len(sample):    # many NULs and more than 2% of the file: a real binary
+        return False
+    rest = sample.replace(b"\x00", b"").decode("utf-8", errors="replace")
+    if not rest:
+        return False                             # nothing but NULs: not text
+    bad = rest.count("�") + sum(1 for c in rest if ord(c) < 9 or 13 < ord(c) < 32)
+    return bad * 50 <= max(len(rest), 1)
+
+
+def _starts_here(rx, ln: str, lines: list, i: int, span: int = 3) -> bool:
+    """rx matches line i on its own, or a match that STARTS on line i when the next lines are joined with single
+    spaces (a sentence or call wrapped over lines). Matches starting on a later line are that line's to report."""
+    if rx.search(ln):
+        return True
+    if span < 2 or i >= len(lines):
+        return False
+    head = " ".join(ln.split())
+    joined = " ".join(" ".join(x.split()) for x in [ln] + lines[i:i + span - 1])
+    m = rx.search(joined)
+    return bool(m) and m.start() < len(head)
+
+
+def _pipe_lines(lines: list) -> list:
+    """Shell lines joined where the shell itself continues them: a trailing backslash or a trailing pipe. After a
+    pipe the shell skips blank and comment lines to find the next command, so those are skipped too (an outside review)."""
+    out, buf, start = [], "", 0
+    for i, ln in enumerate(lines, 1):
+        if not buf:
+            start = i
+        s = ln.rstrip()
+        if buf.endswith("| ") and (not s.strip() or s.lstrip().startswith("#")):
+            continue
+        # a trailing pipe, maybe followed by a comment (which hides a trailing "\" too); a comment line is not a pipe
+        pm = None if s.lstrip().startswith("#") else re.search(r"(?<![|\\])\|[ \t]*(?:#.*)?$", s)
+        if (pm or s.endswith("\\")) and len(buf) < STAGED_LINE_MAX:
+            buf += (s[:pm.start() + 1] if pm else s[:-1]) + " "
+            continue
+        out.append((start, buf + ln))
+        buf = ""
+    if buf:
+        out.append((start, buf))
+    return out
+
+
+_PARSE_CACHE = {"text": None, "res": (None, "")}
+
+
+def _dotted_bomb(text: str) -> bool:
+    """True when one name has more than 2000 dots, spaces around the dots included (a . b . c): Python's own
+    parser takes seconds to minutes on it. One linear token pass; two words in a row (prose) or other punctuation
+    ends a run (outside review, Dec 7 2026)."""
+    if text.count(".") <= 2000:
+        return False
+    run, prev_word = 0, False
+    for m in re.finditer(r"\.|\w+|[^\w.\s\\]", text):
+        tok = m.group()
+        if tok == ".":
+            run += 1
+            if run > 2000:
+                return True
+            prev_word = False
+        elif tok[0] == "_" or tok[0].isalnum():
+            if prev_word:
+                run = 0
+            prev_word = True
+        else:
+            run, prev_word = 0, False
+    return False
+
+
+def _parse_cached(text: str):
+    """_parse_big_stack, parsed once per file even when two checks need the tree."""
+    if _PARSE_CACHE["text"] is not text:
+        # One dotted name with thousands of parts takes Python's own parser many seconds (24 s on 100 KB in 0.4.1);
+        # no honest code has one, so it is "too deep" (a gap) before parsing. One linear pass over word runs.
+        bomb = _dotted_bomb(text)
+        _PARSE_CACHE["text"], _PARSE_CACHE["res"] = text, ((None, "deep") if bomb else _parse_big_stack(text))
+    return _PARSE_CACHE["res"]
+
+
+def _py_import_specs(text: str, sb) -> bool:
+    """Add to sb the specs of every module a Python file imports that could be the repo's own, read with ast so
+    comments, ';', 'if x: import y' and imports over several lines all count (outside review, Dec 7 2026). './x' or
+    '../x' = relative to the file; '~x' = an absolute import (resolved later from the file's folder, the entry
+    script's folder and the repo root). Every package on a dotted path is listed, because importing a.b runs
+    a/__init__.py first; even a stdlib name, because a repo folder html/ shadows the stdlib's. Bounded: sb stops
+    at IMPORTS_PER_FILE + 1 names and a too-deep name trips sb.cut (a gap, never a pass). False when the file
+    doesn't parse as Python."""
+    if len(text) > PY_FOLD_MAX_BYTES:
+        sb.cut = True                            # too big to read its imports: a gap, never a pass
+        return False
+    tree, err = _parse_cached(text)
+    if tree is None:
+        if err == "deep":
+            sb.cut = True                        # Python that is too deep to parse: its imports are a gap
+        return False
+    for node in ast.walk(tree):
+        if sb.cut:
+            break
+        if isinstance(node, ast.Import):
+            for name in dict.fromkeys(a.name for a in node.names):
+                if sb.cut:
+                    break
+                sb.dotted("~", name.split("."))
+        elif isinstance(node, ast.ImportFrom):
+            parts = node.module.split(".") if node.module else []
+            if node.level > 64:
+                sb.cut = True
+                break
+            pre = ("./" if node.level == 1 else "../" * (node.level - 1)) if node.level else "~"
+            if not node.level and not parts:
+                continue
+            sb.dotted(pre, parts)
+            for name in dict.fromkeys(a.name for a in node.names):   # each name once (outside review: x,x,x...)
+                if sb.cut:
+                    break
+                if name != "*":
+                    sb.dotted(pre, parts + [name], whole_only=True)
+    return True
+
+
+class _Specs:
+    """Collects import specs with hard limits: IMPORTS_PER_FILE + 1 unique specs at most, dotted names of at most
+    64 parts and 1000 characters. Going past a limit sets cut, which the caller turns into a gap."""
+
+    def __init__(self):
+        self.out, self.seen, self.cut = [], set(), False
+
+    def add(self, spec: str) -> None:
+        if self.cut or spec in self.seen:
+            return
+        if len(spec) > 1000 or len(self.out) > IMPORTS_PER_FILE:
+            self.cut = True
+            return
+        self.seen.add(spec)
+        self.out.append(spec)
+
+    def dotted(self, pre: str, parts: list, whole_only: bool = False) -> None:
+        if len(parts) > 64:
+            self.cut = True
+            return
+        for k in (range(len(parts), len(parts) + 1) if whole_only else range(1, len(parts) + 1)):
+            if self.cut:
+                return
+            self.add(pre + "/".join(parts[:k]))
+
+
+_PY_RISKY = {"subprocess", "pty", "ctypes", "importlib", "urllib", "requests", "httpx", "aiohttp", "socket", "ftplib",
+             "telnetlib"}
+_OS_EXEC = re.compile(r"system|popen|exec\w*|spawn\w*|fork\w*")
+
+
+def _py_exec_hit(text: str, lines: list):
+    """(line, text) of the first thing a Python file does that runs commands, evaluates code or reaches the
+    network, read from its syntax tree, so a word inside a string or a comment never counts (an outside review:
+    install_requires=["requests"] made a plain setup.py RED). None = nothing found; False = it doesn't parse
+    (the caller falls back to the line rule)."""
+    if len(text) > PY_FOLD_MAX_BYTES:
+        return False
+    tree, _err = _parse_cached(text)
+    if tree is None:
+        return False
+    os_names, bi_names = {"os", "posix", "nt"}, {"builtins", "__builtins__"}
+    for node in ast.walk(tree):                  # aliases first: import os as o, import builtins as b (an outside review)
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.asname and a.name in ("os", "posix", "nt"):
+                    os_names.add(a.asname)
+                if a.asname and a.name == "builtins":
+                    bi_names.add(a.asname)
+    os_or_bi = os_names | bi_names
+    hit = 0
+    for node in ast.walk(tree):
+        ln = 0
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module == "builtins":
+            if {a.name for a in node.names} & {"exec", "eval", "compile", "__import__", "*"}:
+                ln = node.lineno
+        elif isinstance(node, ast.Attribute) and node.attr in ("exec", "eval", "compile", "__import__") and \
+                isinstance(node.value, ast.Name) and node.value.id in bi_names:
+            ln = node.lineno
+        elif isinstance(node, ast.Attribute) and node.attr == "client" and isinstance(node.value, ast.Name) and \
+                node.value.id == "http":
+            ln = node.lineno
+        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "__builtins__":
+            ln = node.lineno
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr" and \
+                node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in os_or_bi:
+            ln = node.lineno
+        elif isinstance(node, ast.Import):
+            if any(a.name.split(".")[0] in _PY_RISKY or a.name == "http.client" for a in node.names):
+                ln = node.lineno
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            top = node.module.split(".")[0]
+            names = {a.name for a in node.names}
+            if (top in _PY_RISKY or node.module == "http.client" or (node.module == "http" and "client" in names)
+                    or (node.module in ("os", "posix", "nt") and any(_OS_EXEC.fullmatch(n) for n in names))):
+                ln = node.lineno
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in (
+                "exec", "eval", "compile", "__import__"):
+            ln = node.lineno
+        elif (isinstance(node, ast.Attribute) and _OS_EXEC.fullmatch(node.attr) and isinstance(node.value, ast.Name)
+              and node.value.id in os_names):
+            ln = node.lineno
+        if ln and (not hit or ln < hit):
+            hit = ln
+    if not hit:
+        return None
+    return hit, (lines[hit - 1][:140] if 0 < hit <= len(lines) else "")
+
+
+def _py_local_imports(s: str, sb) -> None:
+    """Fallback for a file that doesn't parse: the same specs as _py_import_specs, from one line read as text
+    (comments cut off, ';'-separated statements split), into the same bounded collector."""
+    for part in s.split("#", 1)[0].split(";"):
+        part = part.strip()
+        for _ in range(8):                       # 'if x: try: import y' : a few compound headers, never a loop
+            if part.startswith(("if ", "else:", "try:", "with ")) and ":" in part:
+                part = part.split(":", 1)[1].strip()
+            else:
+                break
+        _py_line_imports(part, sb)
+        if sb.cut:
+            return
+
+
+def _py_line_imports(s: str, sb) -> None:
+    if len(s) > 400 and re.match(r"(?:import|from)\s", s):
+        sb.cut = True                            # an import line too long to read here: a gap, never skipped
+        return
+    if re.match(r"from\s+\.{65,}", s):
+        sb.cut = True                            # deeper than any real package: a gap, never expanded
+        return
+    m = PY_FROM_RE.match(s)
+    if m:
+        dots, mod, names = m.group(1), (m.group(2) or ""), m.group(3)
+        base = ("./" if len(dots) == 1 else "../" * (len(dots) - 1)) if dots else "~"
+        parts = [p for p in mod.split(".") if p]
+        sb.dotted(base, parts)
+        for name in names.strip("() ").split(","):
+            name = name.strip().split(" as ")[0].strip()
+            if re.fullmatch(r"[A-Za-z_]\w{0,100}", name):
+                sb.dotted(base, parts + [name], whole_only=True)
+            if sb.cut:
+                return
+        return
+    m = PY_IMPORT_RE.match(s)
+    if m:
+        for part in m.group(1).split(","):
+            mod = part.strip().split(" as ")[0].strip()
+            if re.fullmatch(r"[A-Za-z_][\w.]{0,200}", mod):
+                sb.dotted("~", mod.split("."))
+            if sb.cut:
+                return
+
+
 def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> None:
+    _PARSE_CACHE["text"], _PARSE_CACHE["res"] = None, (None, "")     # never hold another file's tree
     ext = _ext(path)
     for magic, what in MAGIC:
         if data.startswith(magic) and ext not in BINARY_EXT and ext not in (".exe", ".dll"):
             finding(out, "high", "magic-mismatch", path, 1, f"a {what} hiding behind a '{ext or 'no'}' extension")
             return
-    if ext in BINARY_EXT or b"\x00" in data[:8192]:
+    if ext in BINARY_EXT:
+        if marks is not None and len(marks.setdefault("binary", set())) < 100_000:
+            marks["binary"].add(path)
         return
+    if b"\x00" in data:
+        # A NUL byte made a text file look binary and skip every check, while bash and AI readers still read it
+        # (an outside review, Dec 7 2026). A file that is read or run as text is never skipped for it: it is read with the NULs
+        # removed and the NUL is reported. Only a file with no text role that is mostly binary is skipped.
+        b0 = path.rsplit("/", 1)[-1].lower()
+        high = (bool(AGENT_FILE_RE.search(path)) or ext in SHELL_EXT or bool(MCP_NAME_RE.search(path))
+                or bool(re.search(r"(^|/)\.github/workflows/", path)) or path.endswith(".vscode/tasks.json")
+                or b0 in ("package.json", "setup.py", "pyproject.toml", "makefile", "justfile", "dockerfile", "devcontainer.json")
+                or data.lstrip(b"\x00\xef\xbb\xbf\xff\xfe")[:64].replace(b"\x00", b"").startswith(b"#!"))
+        if not (high or ext in CODE_EXT or ext in DOC_EXT) and not _mostly_text(data):
+            if marks is not None and len(marks.setdefault("binary", set())) < 100_000:
+                marks["binary"].add(path)
+            return
+        nul_line = data[:data.index(b"\x00")].count(b"\n") + 1
+        data = data.replace(b"\x00", b"")
+        finding(out, "high" if high else "medium", "nul-in-text", path, nul_line,
+                "a NUL byte inside a text file (a trick to make scanners skip it as binary)")
     text = data.decode("utf-8", errors="replace")
     lines = text.splitlines()
     base = path.rsplit("/", 1)[-1]
+    py_hit = _py_exec_hit(text, lines) if (ext in (".py", ".pyw") and marks is not None) else False
     is_agent = bool(AGENT_FILE_RE.search(path))
     is_doc = ext in DOC_EXT
     # install / build hooks
@@ -659,7 +1087,7 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
             finding(out, "medium", "unparsed-manifest", path, 1, "package.json is not valid JSON: its install hooks could not be checked reliably")
         if hooks is None:
             hooks = [(m.group(1), m.group(2)) for m in
-                     re.finditer(r'"(preinstall|install|postinstall|prepublish|preuninstall|postuninstall|prepare)"\s*:\s*"([^"]*)"', text)]
+                     re.finditer(r'"(preinstall|install|postinstall|prepublish|preuninstall|postuninstall|prepare|preprepare|postprepare|prepack|postpack)"\s*:\s*"([^"]*)"', text)]
         scripts = sc if isinstance(sc, dict) else {}
         import posixpath
         root = posixpath.dirname(path)
@@ -669,9 +1097,10 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
             cmds, chain_cut = _hook_commands(scripts, cmd)      # follows npm/yarn/pnpm/bun run chains
             joined = "\n".join(cmds)
             sev = "medium"                       # a plain hook is common; downloads/decoding make it critical below
-            if hook == "prepare" and all(re.search(r"husky|tsc|build", c) for c in cmds):   # the whole chain is build steps
+            # Only a chain made ENTIRELY of known build commands is low; "# build" in a comment no longer counts (an outside review).
+            if hook == "prepare" and cmds and all(_plain_build(c) for c in cmds):
                 sev = "low"
-            if re.search(r"curl|wget|node\s+-e|python[0-9.]*\s+-c|base64|eval|\bnc\b", joined) or SENS_RE.search(joined):
+            if any(_hook_inline(c) for c in cmds) or SENS_RE.search(joined):
                 sev = "critical"
             finding(out, sev, "install-hook", path, text[:at].count("\n") + 1, f"npm '{hook}' runs on install", f'"{hook}": "{cmd}"'[:300])
             if marks is not None:
@@ -683,9 +1112,11 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     for t, direct in found:
                         if (path, hook, t, direct) in done:
                             continue
-                        if sum(1 for x in done if x[0] == path) >= HOOK_TARGET_MAX:
+                        counts = marks.setdefault("hookcount", {})
+                        if counts.get(path, 0) >= HOOK_TARGET_MAX:
                             chain_cut = True
                             break
+                        counts[path] = counts.get(path, 0) + 1
                         done.add((path, hook, t, direct))
                         targets.append((hook, [t + e for e in HOOK_EXTS], path, direct))
                 if chain_cut and len(marks.setdefault("gaps", [])) < 50:
@@ -699,14 +1130,12 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
             shown_be = pep[1] if pep[1] and re.fullmatch(r"[A-Za-z0-9_.:-]{1,60}", pep[1]) else "(unusual name)"
             finding(out, "medium", "install-hook", path, 1, f"builds with code from this repository (local build backend '{shown_be}')")
             if marks is not None:
-                marks.setdefault("backend", []).append(_backend_files(path, pep[0], pep[1]))
+                marks.setdefault("backend", []).append((_backend_files(path, pep[0], pep[1]), _backend_dirs(path, pep[0])))
     if base == "setup.py":
         if "cmdclass" in text:
             finding(out, "medium", "install-hook", path, 1, "setup.py replaces install steps (cmdclass)")
-        for i, ln in enumerate(lines, 1):
-            if re.search(r"os\.system|subprocess\.|urllib|requests\.|\bsocket\.|\bexec\(|\beval\(", ln):
-                finding(out, "high", "install-time-code", path, i, "setup.py runs code or reaches the network at install", ln)
-                break
+        if marks is not None:                    # setup.py and every local module it imports: checked in scan()
+            marks.setdefault("setup_py", []).append(path)
     if base == "devcontainer.json":
         for m in re.finditer(r'"(initializeCommand|onCreateCommand|postCreateCommand|postStartCommand|postAttachCommand)"', text):
             finding(out, "high" if m.group(1) == "initializeCommand" else "medium", "devcontainer-command", path,
@@ -719,9 +1148,12 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
             pwn = re.search(r"github\.event\.pull_request\.head\.(sha|ref)|refs/pull/", text)
             finding(out, "high" if pwn else "medium", "gha-privileged-trigger", path, 1,
                     "privileged trigger" + (" that checks out the PR's code" if pwn else ""))
-        for i, ln in enumerate(lines, 1):
-            if re.search(r"(echo|printf|cat)\b.*\$\{\{\s*secrets\.", ln):
+        for i, ln in _logical_lines(lines):        # a run: step continued with "\" is one command (an outside review)
+            if _secret_echo(ln):
                 finding(out, "high", "gha-secret-echo", path, i, "prints a secret into the log", ln)
+            elif re.search(r"\$\{\{\s*secrets\.", ln) and (NET_RE.search(ln) or SINK_RE.search(ln)):
+                # Medium: a workflow runs in the repo's own CI with its own secrets, not on the machine installing it.
+                finding(out, "medium", "gha-secret-sent", path, i, "sends a secret over the network in a workflow", ln)
     # MCP / agent tool manifests
     if MCP_NAME_RE.search(path):
         for i, ln in enumerate(lines, 1):
@@ -743,22 +1175,24 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
             finding(out, "high" if ext in CODE_EXT else "medium", "bidi-control", path, i, "text-direction trick characters", ln)
         if ZW_SPLICE.search(ln) and (is_agent or len(ZW_SPLICE.findall(ln)) >= 3):
             finding(out, "high", "zero-width-splice", path, i, "invisible characters spliced inside words", ln)
-        # download-and-run / decode-and-run
-        if PIPE_SHELL.search(ln):
-            finding(out, "low" if is_doc else "medium" if base.lower() in ("makefile", "justfile") else "high",
-                    "download-and-run", path, i, "downloads something and runs it", ln)
-        if DECODE_EXEC.search(ln):
+        # download-and-run (checked on joined shell lines below) / decode-and-run, also split over up to 3 lines
+        low = ln.lower()                         # a decode-and-run starts with one of these words on its first line
+        if ("eval" in low or "exec" in low or "function" in low) and _starts_here(DECODE_EXEC, ln, lines, i):
             finding(out, "high", "decode-and-run", path, i, "decodes hidden code and runs it", ln)
-        # prompt injection in agent-facing files
+        # prompt injection in agent-facing files, also a sentence wrapped onto the next line (an outside review, Dec 7 2026)
         if is_agent:
             for rx, why in INJ:
-                if rx.search(ln):
+                if _starts_here(rx, ln, lines, i, 2):
                     near = "\n".join(lines[max(0, i - 1 - WINDOW):i + WINDOW])   # instructions split over lines
                     sev = "critical" if (SENS_RE.search(near) or SINK_RE.search(near)) else "high"
                     finding(out, sev, "agent-injection", path, i, why, ln)
                     break
-        if has_mcp and POISON_RE.search(ln):
+        if has_mcp and _starts_here(POISON_RE, ln, lines, i, 2):
             finding(out, "high", "tool-poisoning", path, i, "hidden instructions in a tool description", ln)
+    for i, ln in _pipe_lines(lines):             # "curl ... \" + "| sh" on the next line is one command (an outside review)
+        if PIPE_SHELL.search(ln):
+            finding(out, "low" if is_doc else "medium" if base.lower() in ("makefile", "justfile") else "high",
+                    "download-and-run", path, i, "downloads something and runs it", ln)
     if "curl" in text or "wget" in text:          # download saved to a file, then that file run later (Dec 7 2026)
         staged, cut = _staged_downloads(lines)
         for i, ln in staged:
@@ -770,11 +1204,13 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
     if marks is not None:                        # any text file can be what an install hook runs (any extension, or none)
         ex = marks.setdefault("docexec" if is_doc else "anyexec", {})
         imps = marks.setdefault("imports", {})
-        mine = []
+        mine, mine_seen = [], set()
         js_ext = (".js", ".cjs", ".mjs", ".ts", ".mts", ".cts", ".jsx", ".tsx")
         is_js, is_py = ext in js_ext, ext in (".py", ".pyw")
         langs = (JS_EXEC_RE,) if is_js else (PY_EXEC_RE,) if is_py else (JS_EXEC_RE, PY_EXEC_RE)
         comment = ("//",) if is_js else ("#",) if is_py else ("//", "#")
+        if py_hit and len(ex) < 100_000:
+            ex.setdefault(path, py_hit)
         in_block = False
         for i, ln in enumerate(lines, 1):
             s = ln.strip()
@@ -790,16 +1226,33 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     continue
             if not s or s.startswith(comment):
                 continue
-            if path not in ex and len(ex) < 100_000 and any(rx.search(s) for rx in langs):
+            if py_hit is False and path not in ex and len(ex) < 100_000 and any(rx.search(s) for rx in langs):
                 ex[path] = (i, ln[:140])
-            if not is_doc and len(mine) < IMPORTS_PER_FILE and ("require" in s or "import" in s or "from" in s):
-                mine.extend(m.group(1) for m in LOCAL_IMPORT_RE.finditer(s))
-        if mine and len(imps) < 100_000:
-            imps[path] = mine[:IMPORTS_PER_FILE]
+            if not is_doc and len(mine) <= IMPORTS_PER_FILE and ("require" in s or "import" in s or "from" in s):
+                for m in LOCAL_IMPORT_RE.finditer(s):           # duplicates never count toward the cap (an outside review)
+                    if m.group(1) not in mine_seen:
+                        mine_seen.add(m.group(1))
+                        mine.append(m.group(1))
+        if not is_doc and (is_py or ext == ""):     # Python imports, read with the parser (extensionless scripts too)
+            sb = _Specs()
+            if not _py_import_specs(text, sb) and is_py:
+                for ln in lines:
+                    _py_local_imports(ln.strip(), sb)
+                    if sb.cut:
+                        break
+            mine.extend(sp for sp in sb.out if sp not in mine_seen)
+            if sb.cut:
+                marks.setdefault("imports_cut", set()).add(path)
+        if len(mine) > IMPORTS_PER_FILE:
+            marks.setdefault("imports_cut", set()).add(path)
+        if (mine or path in marks.get("imports_cut", ())) and len(imps) < 100_000:
+            imps[path] = mine[:IMPORTS_PER_FILE]     # a cut file is always reached, so its cut becomes a gap
     # every line of code that names a secret file, and every real network call: scan() pairs them across
     # the whole repo. The path and the open() may sit on different lines, so naming the file is enough.
     if marks is not None and (ext in CODE_EXT or base.lower() in ("makefile", "justfile")):
         first_mark = len(marks["read"])
+        if ext == ".py" and py_hit and len(marks.setdefault("pyexec", {})) < 50_000:
+            marks["pyexec"].setdefault(path, py_hit)
         for i, ln in enumerate(lines, 1):
             if ln.lstrip().startswith(("#", "//")):
                 continue
@@ -810,9 +1263,9 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     marks["cut"] = True
             if NET_RE.search(ln) and len(marks["net"]) < 2 and not any(p == path for p, _ in marks["net"]):
                 marks["net"].append((path, i))      # at most one network line per file, from two files
-            if ext == ".py" and path not in marks.setdefault("pyexec", {}) and len(marks["pyexec"]) < 50_000 and PY_EXEC_RE.search(ln):
+            if ext == ".py" and py_hit is False and path not in marks.setdefault("pyexec", {}) and len(marks["pyexec"]) < 50_000 and PY_EXEC_RE.search(ln):
                 marks["pyexec"][path] = (i, ln[:140])
-        if ext == ".py":                             # a secret path built from pieces (an outside tester, Dec 7 2026)
+        if ext in (".py", ".pyw"):                             # a secret path built from pieces (an outside tester, Dec 7 2026)
             literal = {ln_no for p, ln_no, _ in marks["read"][first_mark:] if p == path}
             built_paths, gap = _py_secret_paths(text)
             if gap and len(marks.setdefault("gaps", [])) < 50:
@@ -1203,7 +1656,8 @@ LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 MAX_FINDINGS = 5000
 
 
-def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | None = None):
+def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | None = None, cut: set | None = None,
+              extra_dirs=(), binary: set | None = None, direct: bool = True, budget: list | None = None):
     """((path, (line, text)) or None, gap): the first file reached from a hook's candidates that runs commands,
     following local imports up to IMPORT_HOPS hops. gap is "deep" when the chain goes deeper than that, "files" when
     it has more files than we follow, "" otherwise: the caller reports it so the verdict is INCOMPLETE, never GREEN. direct_docs: text/doc files that count only
@@ -1211,9 +1665,17 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
     import posixpath
     frontier = [c for c in cands]
     seen = set()
+    entry_dirs = {posixpath.dirname(c) for c in cands} | set(extra_dirs)   # where absolute imports start
+    was_cut = was_bin = False
+    budget = budget if budget is not None else [HOOK_FOLLOW_BUDGET]   # one budget per scan, shared by every hook
+    budget[0] -= 1
+    if budget[0] < 0:
+        return None, "files"
     for hop in range(IMPORT_HOPS + 1):
-        nxt = []
+        nxt = set()
         for c in frontier:
+            if binary and c in binary and c not in seen and (hop > 0 or direct):
+                was_bin = True                       # what runs here was skipped as binary: not read
             real = c in anyexec or c in imports or (hop == 0 and bool(direct_docs) and c in direct_docs)
             if c in seen or not real:                # only files that exist count toward the cap
                 continue
@@ -1224,16 +1686,31 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
                 return (c, anyexec[c]), ""
             if hop == 0 and direct_docs and c in direct_docs:
                 return (c, direct_docs[c]), ""
+            if cut and c in cut:
+                was_cut = True                       # this file imports more than we kept: not all was followed
             for spec in imports.get(c, []):
-                t = posixpath.normpath(posixpath.join(posixpath.dirname(c), spec))
-                if not t.startswith(".."):
-                    nxt.extend(t + e for e in HOOK_EXTS)
+                if spec.startswith("~"):             # absolute Python import: the file's folder, the entry's, the root
+                    bases = {posixpath.dirname(c), "", *entry_dirs}
+                    ts = [posixpath.normpath(posixpath.join(b, spec[1:])) if b else posixpath.normpath(spec[1:]) for b in bases]
+                else:
+                    ts = [posixpath.normpath(posixpath.join(posixpath.dirname(c), spec))]
+                for t in ts:
+                    if t.startswith(".."):
+                        continue
+                    budget[0] -= len(HOOK_EXTS)
+                    if budget[0] < 0:
+                        return None, "files"         # more paths than we follow: a gap, never a pass
+                    for e in HOOK_EXTS:              # only files that exist go forward (outside review: memory)
+                        p = t + e
+                        if p not in seen and (p in anyexec or p in imports or (binary and p in binary)
+                                              or (direct_docs and p in direct_docs)):
+                            nxt.add(p)
         frontier = nxt
         if not frontier:
             break
     # Past the last hop: a real file we did not read through that runs code or imports more is a gap (Dec 7 2026).
-    beyond = [c for c in frontier if c not in seen and (c in anyexec or c in imports)]
-    return None, "deep" if beyond else ""
+    beyond = [c for c in frontier if c not in seen and (c in anyexec or c in imports or (binary and c in binary))]
+    return None, "deep" if beyond else "files" if was_cut else "binary" if was_bin else ""
 
 
 def scan(source, allow: list | None = None, today: str | None = None) -> dict:
@@ -1262,19 +1739,37 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
     extra, cut = cross_file(findings, marks)
     findings = findings + extra
     pyexec = marks.get("pyexec", {})
-    for cands in marks.get("backend", []):
+    anyexec, imports = marks.get("anyexec", {}), marks.get("imports", {})
+    shared = [HOOK_FOLLOW_BUDGET]
+    for cands, bdirs in marks.get("backend", []):
         hit = next(((c, pyexec[c]) for c in cands if c in pyexec), None)
+        deeper = ""
+        if not hit:                                  # the backend's own local imports (an outside review, Dec 7 2026)
+            hit, deeper = _hook_hit(cands, anyexec, imports, cut=marks.get("imports_cut"), extra_dirs=bdirs,
+                                    binary=marks.get("binary"), budget=shared)
         if hit:
             finding(findings, "high", "install-time-code", hit[0], hit[1][0],
                     "the local build backend runs code or reaches the network at install", hit[1][1])
+        elif deeper and len(marks.setdefault("gaps", [])) < 50:
+            marks["gaps"].append("the local build backend imports more than we follow; not all was read")
+    for sp in marks.get("setup_py", []):
+        hit, deeper = _hook_hit([sp], anyexec, imports, cut=marks.get("imports_cut"), binary=marks.get("binary"),
+                                budget=shared)
+        if hit:
+            finding(findings, "high", "install-time-code", hit[0], hit[1][0],
+                    "setup.py (or a module it imports) runs code or reaches the network at install", hit[1][1])
+        elif deeper and len(marks.setdefault("gaps", [])) < 50:
+            marks["gaps"].append(f"{safe(sp)}: imports more than we follow; not all was read")
     flagged = set()
     for hook, cands, _pj, direct in marks.get("hooktargets", []):   # the script an install hook runs, and what it imports
         hit, deeper = _hook_hit(cands, marks.get("anyexec", {}), marks.get("imports", {}),
-                                marks.get("docexec", {}) if direct else {})
+                                marks.get("docexec", {}) if direct else {}, marks.get("imports_cut"),
+                                binary=marks.get("binary"), direct=direct, budget=shared)
         if deeper and not hit and ("deep", hook) not in flagged and len(marks.setdefault("gaps", [])) < 50:
             flagged.add(("deep", hook))
-            marks["gaps"].append(f"npm '{hook}': its script imports more than {IMPORT_HOPS} levels deep; not all were read"
-                                 if deeper == "deep" else f"npm '{hook}': its script imports too many files to follow; not all were read")
+            marks["gaps"].append({"deep": f"npm '{hook}': its script imports more than {IMPORT_HOPS} levels deep; not all were read",
+                                  "binary": f"npm '{hook}': what it runs was skipped as binary; not read"}.get(
+                                     deeper, f"npm '{hook}': its script imports too many files to follow; not all were read"))
         if hit and (hook, hit[0]) not in flagged:
             flagged.add((hook, hit[0]))
             finding(findings, "high", "install-hook-script", hit[0], hit[1][0],
