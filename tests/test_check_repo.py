@@ -1094,6 +1094,25 @@ class TestOutsideReview050d(unittest.TestCase):
                     "php --define x=1 -r x", "python3 --check-hash-based-pycs default -c x"):
             self.assertEqual(self.hook(cmd), "RED", cmd)
 
+    def test_wrapper_long_option_with_separate_value(self):
+        # an outside tester: a wrapper's long flag swallows the next word, so node -e behind it is still reached
+        for cmd in ("env --chdir /tmp node -e 1", "env --chdir=/tmp node -e 1", "timeout --signal TERM 5 node -e 1",
+                    "sudo --user nobody node -e 1", "stdbuf --output L node -e 1", "ionice --class idle node -e 1",
+                    "xargs --max-args 1 node -e 1", "env --unknown-flag x node -e 1", "timeout --foreground 5 node -e 1",
+                    # a review: optional-value flags never eat the command; values with things between them
+                    "xargs --replace node -e 1", "xargs --eof python3 -c x", "xargs --max-lines sh -c id",
+                    "xargs -e node -e 1", "env --argv0 fake --chdir /tmp node -e 1", "env --argv0 fake FOO=1 node -e 1",
+                    "pnpx --package pkg --yes node -e 1", "env --unknown-flag node -e 1",
+                    # round 2: a known flag's value may look like VAR=, --, a keyword or a flag
+                    'time --format "t=%e" node -e 1', "env --argv0 FOO=1 node -e 1", "env --chdir do node -e 1",
+                    "env --argv0 -- node -e 1", "env --argv0 -u node -e 1", "env --argv0 --chdir node -e 1"):
+            self.assertEqual(self.hook(cmd), "RED", cmd)
+        for cmd in ("timeout --signal TERM 5 node build.js", "env --chdir sub node build.js",
+                    "npx --yes tsc node -p tsconfig.json", "xargs --no-run-if-empty grep node -e pattern",
+                    "xargs --null rm php -r", "npx --yes patch node -p1",
+                    "npx --offline -- grep node -e pattern", "env --some-flag FOO=1 grep node -e pattern"):
+            self.assertEqual(self.hook(cmd), "YELLOW", cmd)
+
     def test_shell_plus_flags_and_perl_ruby_bundles(self):
         for cmd in ("sh +e -c id", "bash +o posix -c id", "perl -le 1", "perl -lne 1", "perl -0e 1", "ruby -le 1"):
             self.assertEqual(self.hook(cmd), "RED", cmd)

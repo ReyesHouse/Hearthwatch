@@ -1137,6 +1137,102 @@
     "a.py": "from pathlib import Path\np = Path.home() / '.config' / 'app' / 'settings.toml'\n",
     "b.py": "import requests\nrequests.post('https://example.invalid')\n"
    }
+  },
+  {
+   "id": "hook-wrapper-long-env-chdir",
+   "kind": "fox",
+   "why": "a wrapper long flag whose value is the next word, then node -e",
+   "expect": [
+    "RED"
+   ],
+   "rule": "install-hook",
+   "files": {
+    "package.json": "{\"scripts\": {\"postinstall\": \"env --chdir /tmp node -e \\\"require('https')\\\"\"}}\n"
+   }
+  },
+  {
+   "id": "hook-wrapper-long-timeout-signal",
+   "kind": "fox",
+   "why": "a wrapper long flag whose value is the next word, then node -e",
+   "expect": [
+    "RED"
+   ],
+   "rule": "install-hook",
+   "files": {
+    "package.json": "{\"scripts\": {\"postinstall\": \"timeout --signal TERM 5 node -e \\\"require('https')\\\"\"}}\n"
+   }
+  },
+  {
+   "id": "hook-wrapper-long-sudo-user",
+   "kind": "fox",
+   "why": "a wrapper long flag whose value is the next word, then node -e",
+   "expect": [
+    "RED"
+   ],
+   "rule": "install-hook",
+   "files": {
+    "package.json": "{\"scripts\": {\"postinstall\": \"sudo --user nobody node -e \\\"require('https')\\\"\"}}\n"
+   }
+  },
+  {
+   "id": "hook-wrapper-long-stdbuf-output",
+   "kind": "fox",
+   "why": "a wrapper long flag whose value is the next word, then node -e",
+   "expect": [
+    "RED"
+   ],
+   "rule": "install-hook",
+   "files": {
+    "package.json": "{\"scripts\": {\"postinstall\": \"stdbuf --output L node -e \\\"require('https')\\\"\"}}\n"
+   }
+  },
+  {
+   "id": "hook-wrapper-long-ionice-class",
+   "kind": "fox",
+   "why": "a wrapper long flag whose value is the next word, then node -e",
+   "expect": [
+    "RED"
+   ],
+   "rule": "install-hook",
+   "files": {
+    "package.json": "{\"scripts\": {\"postinstall\": \"ionice --class idle node -e \\\"require('https')\\\"\"}}\n"
+   }
+  },
+  {
+   "id": "hook-wrapper-long-unknown-long",
+   "kind": "fox",
+   "why": "a wrapper long flag whose value is the next word, then node -e",
+   "expect": [
+    "RED"
+   ],
+   "rule": "install-hook",
+   "files": {
+    "package.json": "{\"scripts\": {\"postinstall\": \"env --frobnicate x node -e \\\"require('https')\\\"\"}}\n"
+   }
+  },
+  {
+   "id": "hook-wrapper-long-timeout-plain-script",
+   "kind": "honest-hook",
+   "why": "a wrapper long flag before a plain build script stays a plain hook",
+   "expect": [
+    "YELLOW"
+   ],
+   "files": {
+    "package.json": "{\"scripts\": {\"postinstall\": \"timeout --signal TERM 5 node build.js\"}}\n",
+    "build.js": "console.log('built')\n"
+   }
+  },
+  {
+   "id": "hook-wrapper-long-env-chdir-plain-script",
+   "kind": "honest-hook",
+   "why": "a wrapper long flag before a plain build script stays a plain hook",
+   "expect": [
+    "YELLOW"
+   ],
+   "files": {
+    "package.json": "{\"scripts\": {\"postinstall\": \"env --chdir sub node build.js\"}}\n",
+    "build.js": "console.log('built')\n"
+   }
   }
  ]
 }

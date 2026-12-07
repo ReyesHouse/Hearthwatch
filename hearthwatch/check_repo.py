@@ -166,9 +166,47 @@ _INTERP_FLAGS = (
 _SHELL_RX = _INTERP_FLAGS[2][0]
 _CMD_SEPS = (";", "&&", "||", "|", "&", "(", ")", "|&", "\n")
 # words that run the next word as the command; the letters are their short flags that take a value
-_WRAPPERS = {"env": "uSC", "exec": "a", "command": "", "builtin": "", "time": "fo", "nice": "n", "nohup": "",
-             "sudo": "ugCDhpUrt", "doas": "uC", "npx": "p", "bunx": "", "pnpx": "", "cross-env": "", "dotenv": "ec",
-             "timeout": "sk", "xargs": "aEeIiLlnPsd", "stdbuf": "ioe", "ionice": "cnp", "setsid": "", "unbuffer": ""}
+_WRAPPERS = {"env": "uSCa", "exec": "a", "command": "", "builtin": "", "time": "fo", "nice": "n", "nohup": "",
+             "sudo": "ugCDhpUrt", "doas": "uC", "npx": "p", "bunx": "p", "pnpx": "p", "cross-env": "", "dotenv": "ec",
+             "timeout": "sk", "xargs": "aEILnPsd", "stdbuf": "ioe", "ionice": "cnp", "setsid": "", "unbuffer": ""}
+# their long flags that take the NEXT word as the value when written without "=" (an outside tester:
+# `env --chdir /tmp node -e ...` must not read /tmp as the command)
+_NPX_LONGS = ("--package", "--prefix", "--cache", "--registry", "--userconfig", "--workspace")
+_WRAPPER_LONGS = {
+    "env": ("--chdir", "--unset", "--split-string", "--argv0"),
+    "time": ("--format", "--output"),
+    "nice": ("--adjustment",),
+    "sudo": ("--user", "--group", "--close-from", "--chdir", "--host", "--prompt", "--other-user", "--role",
+             "--type", "--command-timeout", "--chroot"),
+    "doas": ("--user",),
+    "npx": _NPX_LONGS, "pnpx": _NPX_LONGS, "bunx": _NPX_LONGS,
+    "timeout": ("--signal", "--kill-after"),
+    "xargs": ("--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"),
+    "stdbuf": ("--input", "--output", "--error"),
+    "ionice": ("--class", "--classdata", "--pid", "--pgid", "--uid"),
+}
+# long flags that never take a separate value (booleans, or optional values only after "=")
+_NPX_BOOLS = ("--yes", "--no", "--no-install", "--quiet", "--silent", "--bun")
+_WRAPPER_BOOLS = {
+    "env": ("--ignore-environment", "--null", "--debug", "--default-signal", "--ignore-signal", "--block-signal",
+            "--list-signal-handling"),
+    "time": ("--portability", "--verbose", "--append", "--quiet"),
+    "sudo": ("--non-interactive", "--preserve-env", "--login", "--shell", "--background", "--stdin", "--set-home",
+             "--edit", "--reset-timestamp", "--remove-timestamp", "--validate", "--askpass", "--bell",
+             "--preserve-groups"),
+    "npx": _NPX_BOOLS, "pnpx": _NPX_BOOLS, "bunx": _NPX_BOOLS,
+    "timeout": ("--foreground", "--preserve-status", "--verbose"),
+    "xargs": ("--null", "--no-run-if-empty", "--verbose", "--interactive", "--open-tty", "--exit", "--eof",
+              "--replace", "--max-lines", "--show-limits"),
+    "setsid": ("--fork", "--wait", "--ctty"),
+    "ionice": ("--ignore",),
+}
+
+
+def _is_command_word(word: str) -> bool:
+    import posixpath
+    name = posixpath.basename(word.strip("`$\"'(){}"))
+    return name in _WRAPPERS or any(r[0].fullmatch(name) for r in _INTERP_FLAGS)
 
 
 def _inline_code(cmd: str) -> bool:
@@ -178,29 +216,45 @@ def _inline_code(cmd: str) -> bool:
     import posixpath
     toks, _cut = _tokens(re.sub(r"[\r\n`]+", " ; ", cmd))  # a newline or a backtick starts a command (sh -c)
     pos, wrap, skip = True, None, False          # pos: the next word is a command (an outside review: `tsc --types node -p`)
+    wname, pend = "", False                  # pend: an unknown wrapper long flag that may still take a value
     for k, t in enumerate(toks):
-        if skip:
-            skip = False
-            continue
         if t in _CMD_SEPS or t in ("-exec", "-execdir", "-ok"):
-            pos, wrap = True, None
+            pos, wrap, pend, skip = True, None, False, False
+            continue
+        if skip:                                 # a flag's value, whatever it looks like (FOO=1, --, do, -u)
+            skip = False
             continue
         if not pos:
             continue
         bare = t.strip("`$\"'(){}")
         if re.fullmatch(r"[A-Za-z_]\w*=.*", bare) or bare == "--":     # VAR=value before a command; dotenv --
+            pend = False
             continue
         if t in ("if", "then", "elif", "else", "do", "while", "until", "!", "{"):   # the next word is a command
+            pend = False
             continue
         if wrap is not None:                     # a wrapper's own flags and numbers (sudo -u bob, timeout 10)
-            if bare.startswith("-") and len(bare) > 1:
-                skip = not bare.startswith("--") and bare[-1] in wrap
+            is_flag = bare.startswith("-") and len(bare) > 1
+            if pend and not is_flag:             # an unknown long flag's value, unless this word is a command
+                pend = False
+                if not _is_command_word(bare):
+                    continue
+            if is_flag:
+                pend = False
+                if bare.startswith("--"):
+                    flag = bare.split("=", 1)[0]
+                    if "=" not in bare and flag in _WRAPPER_LONGS.get(wname, ()):
+                        skip = True              # a known value flag: the next word is its value
+                    elif "=" not in bare and flag not in _WRAPPER_BOOLS.get(wname, ()):
+                        pend = True
+                else:
+                    skip = bare[-1] in wrap
                 continue
             if re.fullmatch(r"[0-9.]+[smhd]?", bare):
                 continue
         name = posixpath.basename(bare)
         if name in _WRAPPERS:
-            wrap = _WRAPPERS[name]
+            wrap, wname, pend = _WRAPPERS[name], name, False
             continue
         wrap, pos = None, False                  # this word is the command; what follows are its arguments
         rule = next((r for r in _INTERP_FLAGS if r[0].fullmatch(name)), None)

@@ -3,8 +3,14 @@
 ## 0.5.0 (2026-12-07)
 
 An outside reviewer ran 13 inert probes against 0.4.1: 11 came back GREEN and 2 YELLOW. Then it reviewed the fixes
-five more times and found more ways around them (and two false REDs the fixes caused), until it approved. Every trick is a kennel case now (91 in all, plus honest look-alikes
-that must stay calm), and the 0.4.1 code fails 37 of them. Thank you, reviewer.
+five more times and found more ways around them (and two false REDs the fixes caused), until it approved. Every trick is a kennel case now (99 in all, plus honest look-alikes
+that must stay calm), and the 0.4.1 code fails 37 of the first 91. Thank you, reviewer.
+
+- **Wrapper long flags with a separate value** (found by an outside tester before release): `env --chdir /tmp`,
+  `timeout --signal TERM 5`, `sudo --user nobody`, `stdbuf --output L` and `ionice --class idle` made the value look
+  like the wrapped command, so `node -e` behind them came back YELLOW. Each wrapper's long flags are now known as
+  taking a value or not; an unknown long flag takes the next word only when that word is not a command. Eight new
+  kennel cases (six that must be RED, two honest hooks that must stay YELLOW).
 
 - **A NUL byte no longer hides a text file.** One NUL at the top made an agent file or shell script look binary and
   skip every check, while AI readers and bash still read it. Mostly-text files are read with the NULs removed, and
