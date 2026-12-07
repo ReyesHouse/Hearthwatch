@@ -30,7 +30,7 @@ it installs. See **Use it from your coding AI** below.
 
 ```sh
 pip install hearthwatch          # Windows: py -3 -m pip install hearthwatch
-hearthwatch-check --version      # should print: hearthwatch 0.3.4 (or newer)
+hearthwatch-check --version      # should print: hearthwatch 0.3.5 (or newer)
 ```
 
 No other packages come with it: Hearthwatch uses only Python's standard library.
@@ -46,7 +46,7 @@ hearthwatch-check https://github.com/sindresorhus/is
 **3. Read the result.** You should see something like this:
 
 ```
-GREEN: https://github.com/sindresorhus/is  (no known tricks found by these checks. Not a safety guarantee)
+GREEN: https://github.com/sindresorhus/is  (no findings that triggered a higher verdict. Review the findings and skipped files below. Not a safety guarantee)
   checked: 18 of 19 files read, nothing run; binary files are checked by type, not content
   LOW      install-hook           package.json:25  npm 'prepare' runs on install
   (repo text hidden: it is untrusted and may be aimed at an AI. A person can add --show-text.)
@@ -55,7 +55,8 @@ GREEN: https://github.com/sindresorhus/is  (no known tricks found by these check
 ```
 
 - **Line 1, the verdict:** what you may conclude. GREEN means none of Hearthwatch's checks found a known
-  trick. It is **not** a promise the code is safe.
+  trick. It is **not** a promise the code is safe. When a GREEN still has findings or unread files (like this
+  one), line 1 says so and asks you to read them.
 - **Line 2, what was checked:** how many files were read. Nothing was run.
 - **Findings:** each one names a file and line, so you can look for yourself. LOW and MEDIUM are often normal
   (this one: an install script). The repo's own text is hidden by default, because an AI agent may be reading
@@ -67,7 +68,7 @@ GREEN: https://github.com/sindresorhus/is  (no known tricks found by these check
 
 | Verdict | What it lets you conclude |
 |---|---|
-| GREEN | no known tricks found by these checks. Not a safety guarantee |
+| GREEN | no known tricks found by these checks. Not a safety guarantee. With findings or unread files: no findings that triggered a higher verdict, so review them |
 | YELLOW | worth a look: read the findings before you install |
 | RED | stop: have a person look before you install |
 | INCOMPLETE | some files could not be read: treat it like RED until a person checks them |
@@ -83,6 +84,19 @@ hearthwatch-check https://github.com/ReyesHouse/Hearthwatch
 For a folder already on your computer, run the command from **outside** that folder
 (`hearthwatch-check C:\Downloads\some-repo`, not `cd some-repo` first): a planted file inside it could
 otherwise run before the check does.
+
+**No pip? Run the wheel directly** (a locked-down sandbox, for example). Three steps, so a failure tells you
+which one broke. The wheel is a zip file Python can run from; nothing is installed:
+
+```sh
+# 1. fetch the exact wheel (pin the version)
+curl -fsSL -o hearthwatch.whl "$(curl -fsSL https://pypi.org/pypi/hearthwatch/0.3.5/json \
+  | python3 -c 'import json,sys; print([f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"].endswith(".whl")][0])')"
+# 2. verify it against the sha256 PyPI publishes for that file (the "digests" field in the same JSON)
+sha256sum hearthwatch.whl
+# 3. run it, from outside the folder you are checking
+PYTHONPATH="$PWD/hearthwatch.whl" python3 -m hearthwatch.check_repo https://github.com/sindresorhus/is
+```
 
 Use it alongside your normal antivirus, not instead of it: it catches known tricks in code, not every kind
 of malware. The other two tools, `hearthwatch-keys` and `hearthwatch-scan`, need a little setup: see
@@ -169,8 +183,11 @@ credentials, https on port 443 only, allowlisted hosts) and every file is read s
 Memory, CPU, file size and time are capped.
 
 It looks for: hidden instructions aimed at AI agents (prompt injection, invisible or right-to-left unicode),
-download-and-run (`curl ... | sh`), decode-and-run (`eval(atob(...))`), install hooks, MCP tool poisoning,
-reading a secret near a network call, GitHub workflow tricks, programs hiding behind text extensions.
+download-and-run (`curl ... | sh`, and a download saved to a file then run on a later line), decode-and-run
+(`eval(atob(...))`), install hooks (package.json and pyproject.toml read as real JSON/TOML, so escaped keys
+count; a local PEP 517 build backend counts as install-time code), MCP tool poisoning, reading a secret near a
+network call (including a secret path built from pieces in Python), GitHub workflow tricks, programs hiding
+behind text extensions.
 
 | Exit | Verdict | Meaning |
 |---|---|---|
@@ -263,6 +280,16 @@ test keys as known-okay in `keys.allowlist` (`[{"fp", "reason", "review"}]`).
 - A determined attacker who already has root: they can change anything, including this tool. Keep a copy
   of its reports somewhere else.
 - GREEN never means "safe". It means "no known trick found".
+
+### Install-time code (since 0.3.5)
+
+A project that builds with **its own** build backend (`backend-path` in pyproject.toml) runs its own code when
+installed from source. That is MEDIUM on its own and HIGH (RED) when the backend file runs commands or reaches
+the network. Build tools themselves (setuptools, flit) ship their own backend, so they come back RED: read it and
+decide. The path folding for secrets reads Python only; other languages still need the literal path. It is bounded: a
+Python file too large to fold is listed under `not read` and the verdict is INCOMPLETE, never a silent GREEN. On
+Python 3.10 (no built-in TOML reader) pyproject.toml is read approximately, and escaped key spellings count as
+unparsed (a finding).
 
 ### The across-files rule (since 0.3.1)
 

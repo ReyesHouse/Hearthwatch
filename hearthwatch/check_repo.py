@@ -18,6 +18,8 @@ Run it as an unprivileged user; the residual risk is a bug in git or libcurl its
 """
 from __future__ import annotations
 
+import ast
+import json
 import os
 import re
 import shutil
@@ -134,6 +136,327 @@ def safe(s: str) -> str:
                    and not ("\u200b" <= c <= "\u200f") else f"<U+{ord(c):04X}>" for c in s)
 
 
+NPM_HOOKS = ("preinstall", "install", "postinstall", "prepublish", "preuninstall", "postuninstall", "prepare")
+# what makes a local build backend file install-time code: running commands, importing code, or the network
+PY_EXEC_RE = re.compile(r"\bos\.(system|popen|exec\w*|spawn\w*|fork)\b|from\s+os\s+import\s+[^\n]*\b(system|popen|exec\w*|spawn\w*)\b|"
+                        r"\bsubprocess\b|\bpty\b|\bctypes\b|\bimportlib\b|__import__\s*\(|\bexec\s*\(|\beval\s*\(|\bcompile\s*\(|"
+                        r"\burllib\b|\brequests\b|\bhttpx\b|\baiohttp\b|http\.client|\bsocket\b|\bftplib\b|\btelnetlib\b")
+# a download written to a file. Every gap is bounded and stops at ; | & so another command's flags never count
+# (curl ... | grep -o x is not curl -o), and a hostile long line can't make the match slow.
+_DLGAP = r"[^\n;|&]{0,400}?"
+DL_TO_FILE = re.compile(r"\bcurl\b" + _DLGAP + r"(?:\s-[A-Za-z]*o\s*(?:=\s*)?|\s--output[\s=]+)(['\"]?)([^\s'\";|&<>()`]+)\1"
+                        r"|\bwget\b" + _DLGAP + r"(?:\s-[A-Za-z]*O\s*(?:=\s*)?|\s--output-document[\s=]+)(['\"]?)([^\s'\";|&<>()`]+)\3"
+                        r"|\b(?:curl|wget)\b" + _DLGAP + r"(?<![0-9>])>>?\s*(['\"]?)([^\s'\";|&<>()`]+)\5")
+# a download that keeps the remote file name: wget URL (no -O), curl -O / --remote-name URL
+DL_DEFAULT = re.compile(r"\bwget\b(?![^\n;|&]{0,400}?(?:\s-[A-Za-z]*O|\s--output-document))" + _DLGAP + r"\s['\"]?(https?://[^\s'\";|&<>()`]+)"
+                        r"|\bcurl\b(?=[^\n;|&]{0,400}?(?:\s-[A-Za-z]*O[A-Za-z]*\b|\s--remote-name\b))" + _DLGAP + r"\s['\"]?(https?://[^\s'\";|&<>()`]+)")
+RUN_WORDS = r"(?:sh|bash|zsh|dash|ksh|source|exec|python[0-9.]*|node|perl|ruby|pwsh|powershell)"
+STAGED_WINDOW = 20        # logical lines after the download in which running the saved file counts
+STAGED_LINE_MAX = 20_000  # characters of one logical line that are checked for staged downloads
+STAGED_MATCH_MAX = 200    # saved-file names followed per file
+SHELL_EXT = {".sh", ".bash", ".zsh", ".ksh", ".ps1", ".bat", ".cmd"}
+
+
+def _logical_lines(lines: list) -> list:
+    """Join shell continuations (a line ending in a backslash) so a command split over lines is read whole.
+    A joined line stops growing at STAGED_LINE_MAX characters."""
+    out, buf, start = [], "", 0
+    for i, ln in enumerate(lines, 1):
+        if not buf:
+            start = i
+        if ln.rstrip().endswith("\\") and len(buf) < STAGED_LINE_MAX:
+            buf += ln.rstrip()[:-1] + " "
+            continue
+        out.append((start, buf + ln))
+        buf = ""
+    if buf:
+        out.append((start, buf))
+    return out
+
+
+def _saved_names(ln: str):
+    """File names a download on this line writes to (bounded count, bounded length)."""
+    for m in DL_TO_FILE.finditer(ln):
+        name = m.group(2) or m.group(4) or m.group(6) or ""
+        if name and not name.startswith("-") and name != "/dev/null" and len(name) <= 256:
+            yield m.end(), name
+    for m in DL_DEFAULT.finditer(ln):
+        url = (m.group(1) or m.group(2) or "").split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        name = url.rsplit("/", 1)[-1]
+        if name and "://" not in name and len(name) <= 256:
+            yield m.end(), name
+
+
+def _staged_downloads(lines: list) -> tuple[list, bool]:
+    """([(line, text)], truncated): a file downloaded on one line and run on a later one (an outside tester's
+    staged downloader, Dec 7 2026). truncated = a line or the name budget was cut short."""
+    logical = _logical_lines(lines)
+    hits, truncated, followed = [], False, 0
+    for k, (i, ln) in enumerate(logical):
+        if len(ln) > STAGED_LINE_MAX:
+            truncated, ln = True, ln[:STAGED_LINE_MAX]
+        if "curl" not in ln and "wget" not in ln:
+            continue
+        for end, saved in _saved_names(ln):
+            followed += 1
+            if followed > STAGED_MATCH_MAX:
+                return hits, True
+            names = {re.escape(saved), re.escape(saved.rsplit("/", 1)[-1])}
+            alt = "|".join(sorted(names, key=len, reverse=True))
+            stop = r"(?=['\"\s;)&|<>`]|$)"
+            run = re.compile(rf"(?:^|[;&|`(\s]){RUN_WORDS}\s+(?:-\S+\s+)*(?:<\s*)?['\"]?(?:\./)?(?:[^\s'\"]*/)?(?:{alt}){stop}"
+                             rf"|(?:^|[;&|`(])\s*\.\s+['\"]?(?:\./)?(?:[^\s'\"]*/)?(?:{alt}){stop}"
+                             rf"|(?:^|[;&|`(])\s*(?:sudo\s+(?:-\S+\s+)*)?['\"]?(?:\./|[^\s'\"]*/)(?:{alt}){stop}")
+            for j, later in logical[k:k + STAGED_WINDOW]:
+                body = (ln[end:] if j == i else later)[:STAGED_LINE_MAX]
+                if run.search(body):
+                    hits.append((i, ln))
+                    break
+            else:
+                continue
+            break
+    return hits, truncated
+
+
+def _dotted(node) -> str:
+    """'Path.home', 'os.path.join', 'pathlib.Path' ... for a call's function; '' when it isn't a plain name chain."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+PY_FOLD_MAX_BYTES = 3_000_000
+PY_FOLD_MAX_NODES = 600_000
+PY_FOLD_MAX_HELD = 8_000_000      # characters of folded text kept at once
+
+
+def _py_secret_paths(text: str) -> tuple[list, str]:
+    """([(line, path)], gap) for secret-file paths a Python file spells out or builds from pieces: string constants
+    (implicit concatenation and escapes included), +, f-strings, Path.home(), the / operator, os.path.join,
+    expanduser, joinpath, str.join and simple variables. Read with ast only: nothing is imported or run.
+    One iterative post-order walk in source order (children before parents, an assignment after its value, no
+    recursion on any Python version); every node is folded once from its children's stored values, so work is
+    linear. gap is a reason when the file was too big to fold, '' otherwise."""
+    if len(text) > PY_FOLD_MAX_BYTES:
+        return [], "too large for secret-path folding"
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return [], ""                                   # not Python 3 text: the line rules still apply
+    env, memo, held = {}, {}, [0]                     # held = characters kept in env + memo (bounded)
+    home_calls = {"Path.home", "pathlib.Path.home", "PurePath.home", "PosixPath.home"}
+    path_ctors = {"Path", "pathlib.Path", "PurePath", "PosixPath", "PurePosixPath", "str", "os.fspath"}
+
+    def val(n):
+        v = memo.get(id(n)) if n is not None else None
+        return v if isinstance(v, str) else None
+
+    def fold(n):
+        if isinstance(n, ast.Constant):
+            return n.value[:4096] if isinstance(n.value, str) else None
+        if isinstance(n, ast.Name):
+            return env.get(n.id) if isinstance(n.ctx, ast.Load) else None
+        if isinstance(n, ast.FormattedValue):
+            return val(n.value)
+        if isinstance(n, ast.JoinedStr):
+            parts = [val(v) for v in n.values]
+            return None if None in parts else "".join(parts)[:4096]
+        if isinstance(n, ast.BinOp):
+            a, b = val(n.left), val(n.right)
+            if a is None or b is None:
+                return None
+            if isinstance(n.op, ast.Add):
+                return (a + b)[:4096]
+            if isinstance(n.op, ast.Div):
+                return (a.rstrip("/") + "/" + b.lstrip("/"))[:4096]
+            return None
+        if isinstance(n, ast.Attribute):
+            return val(n.value)                          # x.expanduser() etc. read x's value through the attribute
+        if isinstance(n, (ast.List, ast.Tuple)):
+            parts = [val(e) for e in n.elts[:25]]
+            return tuple(parts) if len(n.elts) <= 24 and None not in parts else None
+        if isinstance(n, ast.Subscript) and _dotted(n.value) == "os.environ":
+            return "~" if val(n.slice) == "HOME" else None
+        if isinstance(n, ast.Call):
+            name = _dotted(n.func)
+            args = [val(a) for a in n.args[:12]]
+            if name in home_calls or (isinstance(n.func, ast.Attribute) and n.func.attr == "home" and not n.args):
+                return "~"
+            if name in ("os.getenv", "getenv", "os.environ.get"):
+                return "~" if args[:1] == ["HOME"] else None
+            if name in ("os.path.expanduser", "expanduser", "os.path.abspath", "os.path.normpath", "os.path.realpath"):
+                return args[0] if args else None
+            if name in ("os.path.join", "posixpath.join", "path.join") or name in path_ctors:
+                if not args or None in args:
+                    return None
+                return "/".join(a.strip("/") if k else a.rstrip("/") for k, a in enumerate(args))[:4096]
+            if isinstance(n.func, ast.Attribute):
+                attr = n.func.attr
+                if attr in ("expanduser", "resolve", "absolute", "as_posix"):
+                    return val(n.func)
+                if attr == "joinpath":
+                    base = val(n.func)
+                    if base is None or None in args:
+                        return None
+                    return "/".join([base.rstrip("/")] + [a.strip("/") for a in args])[:4096]
+                if attr == "join" and isinstance(n.func.value, ast.Constant) and isinstance(n.func.value.value, str) \
+                        and len(n.args) == 1:
+                    parts = memo.get(id(n.args[0]))
+                    return n.func.value.value.join(parts)[:4096] if isinstance(parts, tuple) else None
+        return None
+
+    def env_set(name, v):
+        old = env.pop(name, None)
+        held[0] -= len(old) if old else 0
+        if v is not None:
+            env[name] = v
+            held[0] += len(v)
+
+    def assign(n):
+        if isinstance(n, ast.AnnAssign) and n.value is None:
+            return                                       # "d: str" alone doesn't change d
+        v = val(getattr(n, "value", None))
+        if isinstance(n, ast.AugAssign):
+            if isinstance(n.target, ast.Name):
+                cur = env.get(n.target.id)
+                env_set(n.target.id, (cur + v)[:4096] if isinstance(n.op, ast.Add) and v is not None and cur is not None else None)
+            return
+        for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+            if isinstance(t, ast.Name):
+                env_set(t.id, v)
+
+    hits, seen, count = [], set(), 0
+    stack = [(tree, False)]
+
+    def size(v):
+        return len(v) if isinstance(v, str) else sum(len(x) for x in v) if isinstance(v, tuple) else 0
+
+    try:
+        while stack:
+            n, done = stack.pop()
+            if not done:
+                count += 1
+                if count > PY_FOLD_MAX_NODES:
+                    return [], "too many nodes for secret-path folding"
+                stack.append((n, True))
+                stack.extend((c, False) for c in reversed(list(ast.iter_child_nodes(n))))
+                continue
+            if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                assign(n)
+                if held[0] > PY_FOLD_MAX_HELD:
+                    return [], "too much text held for secret-path folding"
+            elif isinstance(n, ast.expr):
+                s = fold(n)
+                if isinstance(s, str):
+                    line = getattr(n, "lineno", 0)
+                    if s and line not in seen and len(hits) < 2000 and STRONG_SECRET_RE.search(s.replace("\\", "/")):
+                        seen.add(line)
+                        hits.append((line, s[:200]))      # only a short preview is ever shown
+                if s is not None:
+                    memo[id(n)] = s
+                    held[0] += size(s)
+                    if held[0] > PY_FOLD_MAX_HELD:
+                        return [], "too much text held for secret-path folding"
+            for c in ast.iter_child_nodes(n):            # a child's value is only ever read by its parent
+                old = memo.pop(id(c), None)
+                if old is not None:
+                    held[0] -= size(old)
+    except (MemoryError, RecursionError):
+        return [], "ran out of room during secret-path folding"
+    return sorted(hits), ""
+
+
+def _toml_strip_comments(text: str) -> str:
+    """TOML text with # comments removed. Strings are tracked properly: basic and multi-line basic strings
+    with backslash escapes, literal and multi-line literal strings without; a # inside any of them is kept."""
+    out, i, n, q = [], 0, len(text), None
+    dq3, sq3 = chr(34) * 3, chr(39) * 3
+    while i < n:
+        ch = text[i]
+        if q is None:
+            if text.startswith(dq3, i) or text.startswith(sq3, i):
+                q = text[i:i + 3]
+                out.append(q)
+                i += 3
+                continue
+            if ch in (chr(34), chr(39)):
+                q = ch
+            elif ch == '#':
+                while i < n and text[i] != chr(10):
+                    i += 1
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        if ch == chr(92) and q in (chr(34), dq3):
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if len(q) == 3 and text.startswith(q, i) and text[i + 3:i + 4] != q[0]:   # close on the LAST 3 of a quote run
+            out.append(q)
+            i += 3
+            q = None
+            continue
+        if len(q) == 1 and (ch == q or ch == chr(10)):
+            q = None
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+
+def _pep517(text: str):
+    """(backend_path list, build_backend) from pyproject.toml, or None when it can't be parsed."""
+    try:
+        import tomllib                                    # Python 3.11+
+    except ImportError:
+        # 3.10 has no TOML reader: look for the keys anywhere (inline tables and dotted keys included). Escaped
+        # key spellings are not decoded here, so a pyproject.toml with escapes counts as unparsed.
+        if "\\u" in text or "\\U" in text:
+            return None
+        body = _toml_strip_comments(text)                # a commented-out key must not count (or hide the real one)
+        bps = re.findall(r"(?s)backend-path[\"']?\s*=\s*\[(.{0,2000}?)\]", body)
+        bes = set(re.findall(r"build-backend[\"']?\s*=\s*[\"']([^\"'\n]{1,200})", body))
+        if len(bes) > 1:
+            return None                                  # two different backends: can't tell which one runs
+        paths = [x for bp in bps[:16] for x in re.findall(r"[\"']([^\"']*)[\"']", bp)]
+        return paths, (next(iter(bes)) if bes else None)
+    try:
+        doc = tomllib.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    bs = doc.get("build-system") if isinstance(doc, dict) else None
+    if not isinstance(bs, dict):
+        return [], None
+    bp = bs.get("backend-path")
+    be = bs.get("build-backend")
+    return ([x for x in bp if isinstance(x, str)] if isinstance(bp, list) else [], be if isinstance(be, str) else None)
+
+
+def _backend_files(pyproject: str, backend_path: list, backend: str | None) -> list:
+    """Repo files Python runs to import the local build backend: the module itself and every parent package's
+    __init__.py (importing tools.build runs tools/__init__.py first)."""
+    import posixpath
+    if not backend:
+        return []
+    parts = [p for p in backend.split(":", 1)[0].strip().split(".") if p][:16]
+    if not parts:
+        return []
+    root = posixpath.dirname(pyproject)
+    out = []
+    for bp in backend_path[:16]:
+        d = posixpath.normpath(posixpath.join(root, bp)) if bp not in ("", ".") else (root or ".")
+        d = "" if d == "." else d
+        rels = ["/".join(parts[:k]) + "/__init__.py" for k in range(1, len(parts))]
+        rels += ["/".join(parts) + ".py", "/".join(parts) + "/__init__.py"]
+        out += [posixpath.join(d, r) if d else r for r in rels]
+    return out
+
+
 def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> None:
     ext = _ext(path)
     for magic, what in MAGIC:
@@ -149,14 +472,35 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
     is_doc = ext in DOC_EXT
     # install / build hooks
     if base == "package.json":
-        for m in re.finditer(r'"(preinstall|install|postinstall|prepublish|preuninstall|postuninstall|prepare)"\s*:\s*"([^"]*)"', text):
-            hook, cmd = m.group(1), m.group(2)
+        # Read as real JSON, so an escaped key (post\u0069nstall) is the hook it decodes to (an outside tester, Dec 7 2026).
+        hooks = None
+        try:
+            pj = json.loads(text)
+            sc = pj.get("scripts") if isinstance(pj, dict) else None
+            hooks = [(k, v) for k, v in sc.items() if k in NPM_HOOKS and isinstance(v, str)] if isinstance(sc, dict) else []
+        except (ValueError, RecursionError):
+            finding(out, "medium", "unparsed-manifest", path, 1, "package.json is not valid JSON: its install hooks could not be checked reliably")
+        if hooks is None:
+            hooks = [(m.group(1), m.group(2)) for m in
+                     re.finditer(r'"(preinstall|install|postinstall|prepublish|preuninstall|postuninstall|prepare)"\s*:\s*"([^"]*)"', text)]
+        for hook, cmd in hooks:
+            at = text.find('"' + hook + '"')
+            at = at if at >= 0 else max(text.find('"scripts"'), 0)
             sev = "medium"                       # a plain hook is common; downloads/decoding make it critical below
             if hook == "prepare" and re.search(r"husky|tsc|build", cmd):
                 sev = "low"
             if re.search(r"curl|wget|node\s+-e|python[0-9.]*\s+-c|base64|eval|\bnc\b", cmd) or SENS_RE.search(cmd):
                 sev = "critical"
-            finding(out, sev, "install-hook", path, text[:m.start()].count("\n") + 1, f"npm '{hook}' runs on install", m.group(0))
+            finding(out, sev, "install-hook", path, text[:at].count("\n") + 1, f"npm '{hook}' runs on install", f'"{hook}": "{cmd}"'[:300])
+    if base == "pyproject.toml":
+        # A local PEP 517 backend (backend-path) means installing runs this repository's own code (an outside tester, Dec 7 2026).
+        pep = _pep517(text)
+        if pep is None:
+            finding(out, "medium", "unparsed-manifest", path, 1, "pyproject.toml is not valid TOML: its build steps could not be checked reliably")
+        elif pep[0]:
+            finding(out, "medium", "install-hook", path, 1, f"builds with code from this repository (local build backend '{safe(pep[1] or '?')[:60]}')")
+            if marks is not None:
+                marks.setdefault("backend", []).append(_backend_files(path, pep[0], pep[1]))
     if base == "setup.py":
         if "cmdclass" in text:
             finding(out, "medium", "install-hook", path, 1, "setup.py replaces install steps (cmdclass)")
@@ -216,9 +560,18 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     break
         if has_mcp and POISON_RE.search(ln):
             finding(out, "high", "tool-poisoning", path, i, "hidden instructions in a tool description", ln)
+    if "curl" in text or "wget" in text:          # download saved to a file, then that file run later (Dec 7 2026)
+        staged, cut = _staged_downloads(lines)
+        for i, ln in staged:
+            finding(out, "low" if is_doc else "medium" if base.lower() in ("makefile", "justfile") else "high",
+                    "download-then-run", path, i, "downloads a file and runs it on a later line", ln)
+        shellish = ext in SHELL_EXT or base.lower() in ("makefile", "justfile", "dockerfile") or text.startswith("#!")
+        if cut and shellish and marks is not None:
+            marks.setdefault("gaps", []).append(f"{safe(path)}: only partly checked for downloads run later (very long line or too many downloads)")
     # every line of code that names a secret file, and every real network call: scan() pairs them across
     # the whole repo. The path and the open() may sit on different lines, so naming the file is enough.
     if marks is not None and (ext in CODE_EXT or base.lower() in ("makefile", "justfile")):
+        first_mark = len(marks["read"])
         for i, ln in enumerate(lines, 1):
             if ln.lstrip().startswith(("#", "//")):
                 continue
@@ -229,6 +582,20 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     marks["cut"] = True
             if NET_RE.search(ln) and len(marks["net"]) < 2 and not any(p == path for p, _ in marks["net"]):
                 marks["net"].append((path, i))      # at most one network line per file, from two files
+            if ext == ".py" and path not in marks.setdefault("pyexec", {}) and len(marks["pyexec"]) < 50_000 and PY_EXEC_RE.search(ln):
+                marks["pyexec"][path] = (i, ln[:140])
+        if ext == ".py":                             # a secret path built from pieces (an outside tester, Dec 7 2026)
+            literal = {ln_no for p, ln_no, _ in marks["read"][first_mark:] if p == path}
+            built_paths, gap = _py_secret_paths(text)
+            if gap and len(marks.setdefault("gaps", [])) < 50:
+                marks["gaps"].append(f"{safe(path)}: {gap}")
+            for i, built in built_paths:
+                if i in literal:
+                    continue
+                if len(marks["read"]) < SECRET_MARK_MAX + MAX_FINDINGS:
+                    marks["read"].append((path, i, f"(a secret path built from pieces: {built[:100]})"))
+                else:
+                    marks["cut"] = True
     # read a secret, then send it (within 4 lines), in code
     if ext in CODE_EXT or base.lower() in ("makefile", "justfile"):
         for i, ln in enumerate(lines, 1):
@@ -246,6 +613,9 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
 # "GREEN still sounds like permission" when the warning only sits at the bottom).
 MEANING = {
     "GREEN": "no known tricks found by these checks. Not a safety guarantee",
+    # a GREEN that still has findings or unread files (a newcomer review, Dec 7 2026)
+    "GREEN_WITH_NOTES": "no findings that triggered a higher verdict. Review the findings and skipped files below. "
+                        "Not a safety guarantee",
     "YELLOW": "worth a look: read the findings below before you install",
     "RED": "stop: have a person look before you install",
     "INCOMPLETE": "some files could not be read: treat it like RED until a person checks them",
@@ -624,8 +994,17 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
             break
     extra, cut = cross_file(findings, marks)
     findings = findings + extra
+    pyexec = marks.get("pyexec", {})
+    for cands in marks.get("backend", []):
+        hit = next(((c, pyexec[c]) for c in cands if c in pyexec), None)
+        if hit:
+            finding(findings, "high", "install-time-code", hit[0], hit[1][0],
+                    "the local build backend runs code or reaches the network at install", hit[1][1])
     if cut:
         skipped.append(f"secret-file pairing stopped after {SECRET_MARK_MAX} lines: the rest was not paired")
+        gaps += 1
+    for note in marks.get("gaps", []):                # a check that ran out of room is a gap, never a silent pass
+        skipped.append(note)
         gaps += 1
     findings = apply_allow(findings, hashes, allow if allow is not None else load_allow(), today or date.today().isoformat())
     v = verdict(findings)
@@ -676,9 +1055,10 @@ def main(argv: list[str]) -> int:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
     order = {s: i for i, s in enumerate(reversed(SEV))}
-    print(f"{res['verdict']}: {safe(label)}  ({MEANING[res['verdict']]})")
-    print(f"  checked: {res['read']} of {res['files']} files read, nothing run; binary files are checked by type, not content")
     shown = [f for f in res["findings"] if not f.get("allowed")]
+    meaning = MEANING["GREEN_WITH_NOTES"] if res["verdict"] == "GREEN" and (shown or res["skipped"]) else MEANING[res["verdict"]]
+    print(f"{res['verdict']}: {safe(label)}  ({meaning})")
+    print(f"  checked: {res['read']} of {res['files']} files read, nothing run; binary files are checked by type, not content")
     known = len(res["findings"]) - len(shown)
     for f in sorted(shown, key=lambda f: (order[f["sev"]], f["file"], f["line"]))[:60]:
         line = f"  {f['sev'].upper():8} {f['rule']:22} {f['file'][:120]}:{f['line']}  {f['why']}"

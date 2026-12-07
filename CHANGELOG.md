@@ -5,6 +5,21 @@
 
 
 
+## 0.3.5 (2026-12-07)
+
+From an outside tester's second round (four inputs that 0.3.4 called GREEN) and a newcomer's read (thank you both):
+
+- `package.json` is read as real JSON, so an escaped hook name (`post\u0069nstall`) counts as the hook it is. A
+  package.json that isn't valid JSON is a finding, never a clean GREEN.
+- `pyproject.toml` is read as real TOML. A local PEP 517 build backend (`backend-path`) counts as install-time code,
+  and its file is checked like `setup.py`: RED when it runs commands or reaches the network.
+- A download saved to a file and run on a later line (`curl -o x.sh` ... `sh x.sh`, `wget -O`, `--output`, `>`,
+  `chmod +x` then run, continuation lines joined) is caught like `curl | sh`.
+- A secret path built from pieces in Python (`Path.home() / ".ssh" / ...`, `+`, f-strings, `os.path.join`,
+  `expanduser`, `joinpath`, simple variables) is recognised without running anything, and joins the across-files rule.
+- A GREEN that still has findings or unread files now says so on its first line.
+- README: a three-step "no pip" way to fetch, verify and run the wheel.
+
 ## 0.3.4 (2026-12-07)
 
 From a tester running it inside a locked-down sandbox (thank you):
