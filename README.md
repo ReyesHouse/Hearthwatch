@@ -30,7 +30,7 @@ it installs. See **Use it from your coding AI** below.
 
 ```sh
 pip install hearthwatch          # Windows: py -3 -m pip install hearthwatch
-hearthwatch-check --version      # should print: hearthwatch 0.4.0 (or newer)
+hearthwatch-check --version      # should print: hearthwatch 0.4.1 (or newer)
 ```
 
 No other packages come with it: Hearthwatch uses only Python's standard library.
@@ -89,8 +89,8 @@ otherwise run before the check does.
 which one broke. The wheel is a zip file Python can run from; nothing is installed:
 
 ```sh
-# 1. fetch the exact wheel (pin the version)
-curl -fsSL -o hearthwatch.whl "$(curl -fsSL https://pypi.org/pypi/hearthwatch/0.3.5/json \
+# 1. fetch the latest wheel (to pin a version: .../pypi/hearthwatch/0.4.1/json)
+curl -fsSL -o hearthwatch.whl "$(curl -fsSL https://pypi.org/pypi/hearthwatch/json \
   | python3 -c 'import json,sys; print([f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"].endswith(".whl")][0])')"
 # 2. verify it against the sha256 PyPI publishes for that file (the "digests" field in the same JSON)
 sha256sum hearthwatch.whl
@@ -132,8 +132,9 @@ before installing anything new from the internet, run `check_repo`; stop on RED 
   [`AGENTS.md`](AGENTS.md) into your project's `AGENTS.md` or your global `~/.codex/AGENTS.md`.
 
 Works on **Linux, Windows and macOS** for `check_repo` (links and folders) and `keys`. Windows and macOS
-notes: the whole-job time limit and the memory and process limits apply on Linux and macOS, not on
-Windows, and macOS is tested less. The package watch (`scan`) and the server setup below are Linux only.
+notes: the whole-job time limit and the file-size and CPU limits apply on Linux and macOS, not on
+Windows; the memory limit applies on Linux only (macOS refuses it). The test suite runs on all three
+(GitHub CI: Linux, Windows, macOS). The package watch (`scan`) and the server setup below are Linux only.
 
 ## Setup from a clone (settings, and Linux servers)
 
@@ -347,8 +348,9 @@ it does not.
 
 1. **The guard**: a scheduled sweep of the server that sends a phone alert when something breaks or looks
    planted, and an "all clear" when it's fixed, plus a fire drill to prove the checks work.
-2. **A Claude Code plugin** that runs `check_repo` automatically before an agent installs something.
-3. **A skill** that teaches an agent the method: survey, plan, build, check, drill.
+2. **An advisory hook for agent runtimes**: check a downloaded skill, plugin, MCP server or repo before
+   install and show the result, without ever blocking on its own. (The Claude Code plugin and skill shipped
+   in 0.2.0.)
 
 ## Safety design, in one breath
 

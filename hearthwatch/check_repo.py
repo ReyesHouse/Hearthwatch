@@ -1204,8 +1204,9 @@ MAX_FINDINGS = 5000
 
 
 def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | None = None):
-    """(path, (line, text)) for the first file reached from a hook's candidates that runs commands, following local
-    imports up to IMPORT_HOPS hops; None when nothing reached does. direct_docs: text/doc files that count only
+    """((path, (line, text)) or None, gap): the first file reached from a hook's candidates that runs commands,
+    following local imports up to IMPORT_HOPS hops. gap is "deep" when the chain goes deeper than that, "files" when
+    it has more files than we follow, "" otherwise: the caller reports it so the verdict is INCOMPLETE, never GREEN. direct_docs: text/doc files that count only
     when an interpreter was pointed straight at them (node setup.txt)."""
     import posixpath
     frontier = [c for c in cands]
@@ -1213,13 +1214,16 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
     for hop in range(IMPORT_HOPS + 1):
         nxt = []
         for c in frontier:
-            if c in seen or len(seen) > 2000:
+            real = c in anyexec or c in imports or (hop == 0 and bool(direct_docs) and c in direct_docs)
+            if c in seen or not real:                # only files that exist count toward the cap
                 continue
+            if len(seen) >= 2000:
+                return None, "files"                 # too many files to follow: a gap, never a pass
             seen.add(c)
             if c in anyexec:
-                return c, anyexec[c]
+                return (c, anyexec[c]), ""
             if hop == 0 and direct_docs and c in direct_docs:
-                return c, direct_docs[c]
+                return (c, direct_docs[c]), ""
             for spec in imports.get(c, []):
                 t = posixpath.normpath(posixpath.join(posixpath.dirname(c), spec))
                 if not t.startswith(".."):
@@ -1227,7 +1231,9 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
         frontier = nxt
         if not frontier:
             break
-    return None
+    # Past the last hop: a real file we did not read through that runs code or imports more is a gap (Dec 7 2026).
+    beyond = [c for c in frontier if c not in seen and (c in anyexec or c in imports)]
+    return None, "deep" if beyond else ""
 
 
 def scan(source, allow: list | None = None, today: str | None = None) -> dict:
@@ -1263,8 +1269,12 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
                     "the local build backend runs code or reaches the network at install", hit[1][1])
     flagged = set()
     for hook, cands, _pj, direct in marks.get("hooktargets", []):   # the script an install hook runs, and what it imports
-        hit = _hook_hit(cands, marks.get("anyexec", {}), marks.get("imports", {}),
-                        marks.get("docexec", {}) if direct else {})
+        hit, deeper = _hook_hit(cands, marks.get("anyexec", {}), marks.get("imports", {}),
+                                marks.get("docexec", {}) if direct else {})
+        if deeper and not hit and ("deep", hook) not in flagged and len(marks.setdefault("gaps", [])) < 50:
+            flagged.add(("deep", hook))
+            marks["gaps"].append(f"npm '{hook}': its script imports more than {IMPORT_HOPS} levels deep; not all were read"
+                                 if deeper == "deep" else f"npm '{hook}': its script imports too many files to follow; not all were read")
         if hit and (hook, hit[0]) not in flagged:
             flagged.add((hook, hit[0]))
             finding(findings, "high", "install-hook-script", hit[0], hit[1][0],

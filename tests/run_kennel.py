@@ -14,9 +14,15 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))          # the checkout's own hearthwatch, even under python -I
+INSTALLED = "--installed" in sys.argv[1:]          # test the hearthwatch pip installed (the release check does this)
+if not INSTALLED:
+    sys.path.insert(0, os.path.dirname(HERE))      # the checkout's own hearthwatch, even under python -I
 
+import hearthwatch  # noqa: E402
 from hearthwatch import __version__, check_repo as cr  # noqa: E402
+
+if INSTALLED and os.path.realpath(hearthwatch.__file__).startswith(os.path.dirname(HERE) + os.sep):
+    sys.exit("run_kennel --installed: hearthwatch was imported from the checkout, not the installed package")
 
 KENNEL = os.path.join(HERE, "kennel.json")
 VERDICTS = {"GREEN", "YELLOW", "RED", "INCOMPLETE"}
@@ -66,7 +72,8 @@ def run(path: str = KENNEL) -> dict:
         results.append({"id": case["id"], "kind": case["kind"], "expect": case["expect"], "rule": case.get("rule"),
                         "verdict": res["verdict"], "ok": ok, "rules": rules})
     failed = bad + [r["id"] for r in results if not r["ok"]]
-    return {"kennel_sha256": hashlib.sha256(raw).hexdigest(), "hearthwatch": __version__, "cases": len(results),
+    return {"kennel_sha256": hashlib.sha256(raw).hexdigest(), "hearthwatch": __version__, "installed": INSTALLED,
+            "module_path": os.path.realpath(hearthwatch.__file__), "cases": len(results),
             "passed": sum(r["ok"] for r in results), "failed": failed, "results": results}
 
 

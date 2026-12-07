@@ -5,6 +5,20 @@
 
 
 
+## 0.4.1 (2026-12-07)
+
+A release double-check of 0.4.0 found these (thank you, reviewer):
+
+- **Imports deeper than Hearthwatch follows are now a gap.** It follows a hook script's local imports 3 levels
+  deep; 0.4.0 then stopped quietly, so a payload 4 imports down could come back GREEN. Now that is INCOMPLETE
+  (and so is a chain with too many files to follow). The 0.4.0 notes said this already happened; it did not.
+- **The release kennel tests the built wheel**, installed in a clean environment, not the source folder, so a
+  packaging mistake can't pass. `dist-evidence.json` records that and the package's own version; the version
+  check covers `hearthwatch.__version__` too, and publishing by hand also attaches the evidence.
+- **Stronger tests** for code nested too deeply to read: a silent skip would now fail them.
+- README: correct platform limits (memory cap is Linux only), the no-pip command always takes the latest
+  release, and the roadmap no longer lists the plugin that shipped in 0.2.0.
+
 ## 0.4.0 (2026-12-07)
 
 From an outside tester's ideas after his 0.3.5 retest (thank you):
