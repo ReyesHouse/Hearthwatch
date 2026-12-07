@@ -1189,7 +1189,7 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     break
         if has_mcp and _starts_here(POISON_RE, ln, lines, i, 2):
             finding(out, "high", "tool-poisoning", path, i, "hidden instructions in a tool description", ln)
-    for i, ln in _pipe_lines(lines):             # "curl ... \" + "| sh" on the next line is one command (an outside review)
+    for i, ln in _pipe_lines(lines):             # a download continued onto the next line into a shell is one command
         if PIPE_SHELL.search(ln):
             finding(out, "low" if is_doc else "medium" if base.lower() in ("makefile", "justfile") else "high",
                     "download-and-run", path, i, "downloads something and runs it", ln)
