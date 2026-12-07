@@ -490,9 +490,9 @@ class TestLimitsRespectTighterHardLimits(unittest.TestCase):
         def tight():
             resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
             cr._limits()
-        r = sp.run(["/bin/sh", "-c", "ulimit -f"], preexec_fn=tight, capture_output=True, text=True)
+        r = sp.run([sys.executable, "-c", "import resource; print(resource.getrlimit(resource.RLIMIT_FSIZE)[0])"], preexec_fn=tight, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)
-        self.assertEqual(int(r.stdout.strip()) * 512, 64 * 1024 * 1024)   # kept the tighter limit, didn't crash
+        self.assertEqual(int(r.stdout.strip()), 64 * 1024 * 1024)   # kept the tighter limit, didn't crash
 
     def test_never_raises_a_lower_soft_limit(self):
         import resource, subprocess as sp
@@ -500,8 +500,8 @@ class TestLimitsRespectTighterHardLimits(unittest.TestCase):
             _s, h = resource.getrlimit(resource.RLIMIT_FSIZE)
             resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024 * 1024, h))
             cr._limits()
-        r = sp.run(["/bin/sh", "-c", "ulimit -f"], preexec_fn=soft_low, capture_output=True, text=True)
-        self.assertEqual(int(r.stdout.strip()) * 512, 32 * 1024 * 1024)   # the lower soft limit stayed
+        r = sp.run([sys.executable, "-c", "import resource; print(resource.getrlimit(resource.RLIMIT_FSIZE)[0])"], preexec_fn=soft_low, capture_output=True, text=True)
+        self.assertEqual(int(r.stdout.strip()), 32 * 1024 * 1024)   # the lower soft limit stayed
 
 
 
@@ -723,7 +723,8 @@ class TestReviewRound035b(unittest.TestCase):
     def test_deep_chain_inside_multiline_fstring_does_not_crash(self):
         inner = " + ".join(["'a'"] * 3000)
         res = _mem({"a.py": 'x = f"""\n{' + inner + '}\n"""\n'})
-        self.assertIn(res["verdict"], ("GREEN", "YELLOW"))
+        self.assertEqual(res["verdict"], "INCOMPLETE")      # no crash; too deep to fold is a named gap
+        self.assertTrue(any("nested too deeply" in s for s in res["skipped"]))
 
 
 

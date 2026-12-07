@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from urllib.parse import urlparse
 
 from hearthwatch import config
@@ -373,6 +374,43 @@ PY_FOLD_MAX_NODES = 600_000
 PY_FOLD_MAX_HELD = 8_000_000      # characters of folded text kept at once
 
 
+_STACK_LOCK = threading.Lock()     # threading.stack_size is process-wide
+
+
+def _parse_big_stack(text: str):
+    """(tree, err): ast.parse in a worker thread with a bigger stack. Deeply nested hostile code can overflow the
+    C stack inside Python's own parser and kill the whole process on some versions (Windows has a 1 MB default
+    stack; found by CI Dec 7 2026); with room to recurse it ends in a RecursionError we catch. err: "" ok,
+    "deep" (too deep, or the parser failed in a way we don't recognise: a gap, never a pass), or "syntax"."""
+    box = {"tree": None, "err": "deep"}
+
+    def run():
+        try:
+            box["tree"], box["err"] = ast.parse(text), ""
+        except (SyntaxError, ValueError):
+            box["err"] = "syntax"
+        except BaseException:                       # RecursionError, MemoryError, anything unexpected: fail closed
+            box["err"] = "deep"
+    worker = None
+    with _STACK_LOCK:                               # stack_size is process-wide: set, start, restore as one step
+        old = threading.stack_size()
+        try:
+            for mb in (32, 16, 8, 0):
+                try:
+                    threading.stack_size(mb * 1024 * 1024)
+                    worker = threading.Thread(target=run, daemon=True)
+                    worker.start()
+                    break
+                except (ValueError, RuntimeError, OSError):
+                    worker = None
+        finally:
+            threading.stack_size(old)
+    if worker is None:
+        return None, "deep"
+    worker.join()
+    return box["tree"], box["err"]
+
+
 def _py_secret_paths(text: str) -> tuple[list, str]:
     """([(line, path)], gap) for secret-file paths a Python file spells out or builds from pieces: string constants
     (implicit concatenation and escapes included), +, f-strings, Path.home(), the / operator, os.path.join,
@@ -382,9 +420,10 @@ def _py_secret_paths(text: str) -> tuple[list, str]:
     linear. gap is a reason when the file was too big to fold, '' otherwise."""
     if len(text) > PY_FOLD_MAX_BYTES:
         return [], "too large for secret-path folding"
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
+    tree, err = _parse_big_stack(text)
+    if err == "deep":
+        return [], "nested too deeply for secret-path folding"
+    if tree is None:
         return [], ""                                   # not Python 3 text: the line rules still apply
     env, memo, held = {}, {}, [0]                     # held = characters kept in env + memo (bounded)
     home_calls = {"Path.home", "pathlib.Path.home", "PurePath.home", "PosixPath.home"}

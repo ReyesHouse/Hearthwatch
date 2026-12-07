@@ -25,6 +25,9 @@ From an outside tester's ideas after his 0.3.5 retest (thank you):
 - **Fixed, found by that CI on its first run:** link checks failed on macOS (it refuses the memory cap, which
   stopped git from starting; the other caps and the time limit still apply there), and the package watch could not
   even load on Windows without the tzdata package (UTC now needs no timezone database).
+- **Fixed, also from CI:** on Windows a deeply nested hostile Python file could crash the checker inside Python's
+  own parser (small default stack). Parsing now runs with a bigger stack, and code nested too deeply to read is a
+  named gap (INCOMPLETE), never a silent skip.
 
 ## 0.3.5 (2026-12-07)
 
