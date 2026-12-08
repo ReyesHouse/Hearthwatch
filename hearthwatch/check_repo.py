@@ -614,6 +614,7 @@ JS_FOLD_EXPR_MAX = 600          # longest expression folded; longer ones are not
 JS_FOLD_VALUE_MAX = 512         # longest folded value kept; a longer one is not folded
 JS_FOLD_BINDINGS_MAX = 5000     # names remembered per file
 JS_FOLD_DEPTH = 12              # nesting folded
+JS_FOLD_ASSIGN_MAX = 100_000    # assignments followed per file
 _JS_IDENT = re.compile(r"[A-Za-z_$][\w$]{0,80}")
 # A file that touches the home folder in any spelling we can see: os.homedir, os.userInfo, the words HOME,
 # USERPROFILE, HOMEPATH anywhere (process.env.HOME, { HOME } = process.env, comments too: over-covering is safe),
@@ -1103,17 +1104,23 @@ def _js_secret_paths(text: str) -> tuple[list, list, str]:
     def line_of(pos):
         return bisect.bisect_right(nl, pos) + 1
 
+    capped = assign_cut = False
     code, bare = _js_strip(text)
     home = home or bool(_JS_HOME_ANY.search(code)) or bool(re.search(r"\\[ux]", bare))   # an escape in code itself
     shadow = _js_shadowed(code) | _js_shadowed(text)
-    events = [(m.start(), "a", m) for m in _JS_ASSIGN_RE.finditer(text)]
+    events = []
+    for m in _JS_ASSIGN_RE.finditer(text):
+        if len(events) >= JS_FOLD_ASSIGN_MAX:
+            assign_cut = True                        # later assignments are never evaluated: like running out of budget
+            break
+        events.append((m.start(), "a", m))
     rpos = {m.end() - 1 for m in _JS_READ_RE.finditer(text)} | {m.end() - 1 for m in _JS_READ_RE.finditer(code)}
     events += [(p, "r", None) for p in rpos]
     events.sort(key=lambda e: e[0])
-    env, built, unresolved, capped, seen_built = {"\0shadow": tuple(sorted(shadow))}, [], [], False, set()
+    env, built, unresolved, seen_built = {"\0shadow": tuple(sorted(shadow))}, [], [], set()
     bare_env = {"\0shadow": tuple(sorted(shadow))}
     reads = sum(1 for e in events if e[1] == "r")
-    budget = [8 * len(text) + 200_000]
+    budget = [3 * len(text) + 200_000]
     try:
         for pos, kind, m in events:
             if kind == "a":
@@ -1172,7 +1179,7 @@ def _js_secret_paths(text: str) -> tuple[list, list, str]:
             if True:
                 unresolved.append((line_of(m.start()), text[max(0, m.start() - 60):m.end() + 60]
                                    .replace("\n", " ").strip()[:140]))
-    if budget_gap:
+    if budget_gap or assign_cut:
         return built, unresolved, ("too much to fold for secret paths; not every file read was judged" if home else "")
     gap = "too many names to follow; not every file read was judged" if capped and home and reads else ""
     return built, unresolved, gap
