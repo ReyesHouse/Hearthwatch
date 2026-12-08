@@ -339,7 +339,9 @@ it runs commands, evaluates code or reaches the network; a hook whose script onl
 parser), like JavaScript `require('./x')`, up to 3 levels. Other scripts are read line by line, not parsed: a
 module name built from pieces (`require('child_' + 'process')`), a multi-line `require(` call, or a `/*` at the
 start of a line inside a multi-line string can still slip by. Two things ARE read across lines since 0.5.0: an `eval(`/`exec(` decode-and-run split over
-up to three lines, and an agent or tool-description sentence wrapped over two. The path folding for secrets reads Python only; other languages still need the literal path. It is bounded: a
+up to three lines, and an agent or tool-description sentence wrapped over two. The path folding for secrets reads
+Python (with its parser) and JavaScript/TypeScript (as text: literals, `+`, templates, the home folder,
+`path.join`, `[..].join`, `String.fromCharCode`); other languages still need the literal path. It is bounded: a
 Python file too large to fold is listed under `not read` and the verdict is INCOMPLETE, never a silent GREEN. On
 Python 3.10 (no built-in TOML reader) pyproject.toml is read approximately, and escaped key spellings count as
 unparsed (a finding).
@@ -355,7 +357,7 @@ network call appears somewhere else later, the entry still covers it, so review 
 
 Before release an outside model reviewed this code eight times, each round hunting for any way a check could report
 GREEN, NO or complete while wrong. Each round's findings were fixed and tested, and since 0.4.0 every trick that
-fooled it is a kennel case (91 in 0.5.0). Rounds keep finding
+fooled it is a kennel case (107 in 0.5.0). Rounds keep finding
 ever rarer corners (an unusual `node` option, a key glued to an accented letter in a file name), so more will exist.
 When a check cannot be sure, it is built to say UNKNOWN or INCOMPLETE rather than guess; please report any case where
 it does not.
@@ -373,6 +375,14 @@ it does not.
   inside double quotes (`"$(sh -c ...)"`) is not read for inline-code flags; it still keeps a `prepare` hook
   from counting as a plain build step, so it stays at least YELLOW. Any `getattr(os, ...)` in install-time Python
   counts as running code, even a harmless one.
+- `check_repo` JavaScript secret paths (since 0.5.0): JavaScript is read as text, not run or parsed, so it can't
+  follow every way a program can name things. A JavaScript file that touches the home folder gets a medium note
+  for every file read whose path isn't built from literals alone (so honest config readers get YELLOW notes), and
+  shadowed or modified `path`/`os`/`String`/`Array` are never trusted. Fully dynamic spellings that hide BOTH the
+  home folder and the read (`require('o'+'s')` with `g['proc'+'ess']`, a read function looked up by a computed name
+  and called later) can still slip by.
+- `check_repo` Python 2: install-time Python that doesn't parse as Python 3 is read with line rules only; if
+  nothing is found it is INCOMPLETE.
   A Python file with a name of more than 2000 dotted parts (or a bare list of over 2000 `1.` `2.` lines
   with nothing between them) is not parsed, because Python's own parser can take minutes on it; its imports
   become a gap (INCOMPLETE), never a pass.

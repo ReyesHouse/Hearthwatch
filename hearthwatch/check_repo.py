@@ -435,17 +435,35 @@ def _hook_targets(cmd: str, root: str) -> tuple[list, bool]:
             k += 2
             continue
         if want_value:
-            out.append((at(t.replace(".", "/") if want_value == "-m" else t), True))
+            out.append((at(t), True))
+            if want_value == "-m":
+                out.append((at(t.replace(".", "/")), True))
             want_value = None
-            k += 1
-            continue
+            if not HOOK_INTERPRETERS.match(posixpath.basename(t)):
+                k += 1
+                continue
         if t.startswith("-"):
             name, _, val = t.partition("=")
             if name in HOOK_VALUE_FLAGS:
                 if val:
-                    out.append((at(val.replace(".", "/") if name == "-m" else val), True))
+                    out.append((at(val), True))
+                    if name == "-m":
+                        out.append((at(val.replace(".", "/")), True))
                 else:
                     want_value = name
+            elif not t.startswith("--"):          # attached or bundled: -mevil, -um evil, -r./x (an outside tester)
+                for n, ch in enumerate(t[1:], 1):    # only after letters that take no value (-Xcustom, -Cm are not -m)
+                    if "-" + ch in HOOK_VALUE_FLAGS:
+                        rest = t[n + 1:].lstrip("=")
+                        if rest:
+                            out.append((at(rest), True))
+                            if ch == "m":
+                                out.append((at(rest.replace(".", "/")), True))
+                        else:
+                            want_value = "-" + ch
+                        break
+                    if ch not in "bBdEhiIOPqsSuvVR":
+                        break
             k += 1
             continue
         if HOOK_INTERPRETERS.match(posixpath.basename(t)):
@@ -589,6 +607,617 @@ def _parse_big_stack(text: str):
         return None, "deep"
     worker.join()
     return box["tree"], box["err"]
+
+
+JS_FOLD_MAX_BYTES = 2_000_000
+JS_FOLD_EXPR_MAX = 600          # longest expression folded; longer ones are not folded (never an error)
+JS_FOLD_VALUE_MAX = 512         # longest folded value kept; a longer one is not folded
+JS_FOLD_BINDINGS_MAX = 5000     # names remembered per file
+JS_FOLD_DEPTH = 12              # nesting folded
+_JS_IDENT = re.compile(r"[A-Za-z_$][\w$]{0,80}")
+# A file that touches the home folder in any spelling we can see: os.homedir, os.userInfo, the words HOME,
+# USERPROFILE, HOMEPATH anywhere (process.env.HOME, { HOME } = process.env, comments too: over-covering is safe),
+# or the env object used other than through a plain .NAME / ['NAME'] (process.env[k], e = process.env, ...env).
+_JS_HOME_ANY = re.compile(r"homedir|userInfo|\bHOME\b|USERPROFILE|HOMEPATH|"
+                          r"\bprocess\s*(?:\?\.|\.)\s*env\b(?!\s*(?:\?\.|\.)\s*[A-Za-z_$])"
+                          r"(?!\s*\[\s*(['\"])[A-Za-z0-9_.-]{1,60}\1\s*\])|\bprocess\s*\[|"
+                          r"\bprocess\b(?!\s*(?:\?\.|\.)\s*[A-Za-z_$])|\}\s*=\s*process\b|(?<![.\w$])env\s*(?:\?\.\s*)?\[|"
+                          r"\bprocess\s*\.\s*env\s*(?:\?\.|\.)\s*[\w$]*\\|\bos\s*\[|require\s*\(\s*['\"`](?:node:)?os['\"`]|from\s+['\"](?:node:)?os['\"]|"
+                          r"import\s*\(\s*['\"`](?:node:)?os|\b(?:globalThis|global|window|self)\s*\[|\bos\b(?!\s*(?:\?\.|\.)\s*[A-Za-z_$])(?=\s*[;,)\]}|?:])", re.M)
+_JS_HOME_EXPR = re.compile(r"(?:(?:[A-Za-z_$][\w$]*|require\s*\(\s*['\"](?:node:)?os['\"]\s*\))\s*\.\s*)?homedir\s*\(\s*\)|"
+                           r"(?:[A-Za-z_$][\w$]*\s*\.\s*)?userInfo\s*\(\s*\)\s*\.\s*homedir|"
+                           r"process\s*\.\s*env\s*(?:\.\s*(?:HOME|USERPROFILE)|\[\s*(['\"])(?:HOME|USERPROFILE)\1\s*\])")
+_JS_DIR_EXPR = re.compile(r"__dirname|__filename|process\s*\.\s*cwd\s*\(\s*\)|import\s*\.\s*meta\s*\.\s*(?:dirname|filename)")
+# file reads, in any call form: fs.readFileSync(, fs['readFileSync'](, fs.readFileSync?.(, fs.promises.open(, Bun.file(
+_JS_READ_RE = re.compile(r"\b(?:readFileSync|readFile|createReadStream|readSync|openSync|readJsonSync|readJson|"
+                         r"readTextFileSync|readTextFile|readlinkSync|opendirSync)\b\s*(?:['\"`]\s*\]\s*)?(?:\?\.\s*)?\(|"
+                         r"\.\s*open\b\s*(?:\?\.\s*)?\(|\bBun\s*\.\s*file\s*\(|\bopenAsBlob\s*(?:\?\.\s*)?\(|"
+                         r"(?<![\w$])(?:open|read)\s*(?:\?\.\s*)?\(|\]\s*(?:\?\.\s*)?\((?!\s*\))")
+# NAME = / NAME += (not ==, =>, a.b =)
+_JS_ASSIGN_RE = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,80})[ \t]*(\*\*|<<|>>>|>>|\?\?|\|\||&&|[-+*/%&|^])?=(?![=>])")
+_JS_JOINERS = {"path.join", "path.resolve", "path.posix.join", "path.posix.resolve", "path.normalize",
+               "path.win32.join", "path.win32.resolve"}
+_JS_ESC = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0", "\\": "\\", "'": "'",
+           '"': '"', "`": "`", "/": "/", "$": "$", "\n": "", " ": "", " ": ""}
+# a read function named but not called right there: aliased, destructured, .call()-ed, passed around
+_JS_READ_NAMED = re.compile(r"\b(?:readFileSync|readFile|createReadStream|readSync|openSync|openAsBlob|open|"
+                            r"readJsonSync|readJson|readTextFileSync|readTextFile)\b(?!\s*(?:\?\.\s*)?\()")
+_JS_REGEX_BEFORE = set("(,=:[!&|?{};+-*%~^<>") | {""}
+_JS_REGEX_WORDS = {"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield",
+                   "await", "instanceof"}
+
+
+class _FoldBudget(Exception):
+    pass
+
+
+def _js_skip_quote(s: str, i: int) -> int:
+    """Index just past the string starting at s[i] (' " or `, a template's ${...} with nested strings and
+    templates included), or len(s) when it never closes. A ' or " string stops at a newline. Linear."""
+    n, modes, depth = len(s), [s[i]], [0]
+    i += 1
+    while i < n:
+        c, m = s[i], modes[-1]
+        if m == "$":                                 # code inside ${ }
+            if c in "'\"`":
+                modes.append(c)
+                depth.append(0)
+            elif c == "{":
+                depth[-1] += 1
+            elif c == "}":
+                if depth[-1] == 0:
+                    modes.pop()
+                    depth.pop()
+                else:
+                    depth[-1] -= 1
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if c == m or (c == "\n" and m != "`"):
+            modes.pop()
+            depth.pop()
+            i += 1
+            if not modes:
+                return i
+            continue
+        if m == "`" and c == "$" and s.startswith("${", i):
+            modes.append("$")
+            depth.append(0)
+            i += 2
+            continue
+        i += 1
+    return n
+
+
+def _js_strip(text: str) -> tuple[str, str]:
+    """(code, bare): two copies of a JavaScript file with the same length and line breaks, in one linear pass.
+    code has comments and regex literals blanked; bare also blanks the inside of strings (a template's ${...}
+    stays code). A regex literal is only taken where a value can start (after ( , = : [ ! & | ? { } ; + - * % ~
+    ^ < > or a word like return), so `a / b / c` stays division."""
+    code, bare = list(text), list(text)
+    n, i, prev, word, no_regex_until = len(text), 0, "", "", -1
+    while i < n:
+        c = text[i]
+        if c == "/" and text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            code[i:j] = bare[i:j] = " " * (j - i)
+            i = j
+            continue
+        if c == "/" and text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if text[k] != "\n":
+                    code[k] = bare[k] = " "
+            i = j
+            continue
+        if c == "/" and i > no_regex_until and (prev in _JS_REGEX_BEFORE or word in _JS_REGEX_WORDS):
+            j, cls = i + 1, False
+            while j < n and text[j] != "\n":
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == "[":
+                    cls = True
+                elif text[j] == "]":
+                    cls = False
+                elif text[j] == "/" and not cls:
+                    break
+                j += 1
+            if j < n and text[j] == "/":             # a regex literal: blank its body in both copies
+                code[i + 1:j] = bare[i + 1:j] = " " * (j - i - 1)
+                i, prev, word = j + 1, "/", ""
+                continue
+            no_regex_until = j                       # no closing / on this line: don't rescan it (linear)
+        if c in "'\"`":
+            j = _js_skip_quote(text, i)
+            if c == "`":                             # blank the template's text, keep its ${...} as code
+                k, depth = i + 1, 0
+                while k < j - 1:
+                    if depth == 0 and text[k] == "\\":
+                        bare[k] = " "
+                        if k + 1 < j - 1 and text[k + 1] != "\n":
+                            bare[k + 1] = " "
+                        k += 2
+                        continue
+                    if depth == 0 and text.startswith("${", k):
+                        depth, k = 1, k + 2
+                        continue
+                    if depth:
+                        if text[k] in "'\"`":
+                            k = _js_skip_quote(text, k)
+                            continue
+                        depth += {"{": 1, "}": -1}.get(text[k], 0)
+                    elif text[k] != "\n":
+                        bare[k] = " "
+                    k += 1
+            else:
+                for k in range(i + 1, max(i + 1, j - 1)):
+                    if text[k] != "\n":
+                        bare[k] = " "
+            i, prev, word = j, c, ""
+            continue
+        if not c.isspace():
+            if c.isalnum() or c in "_$":
+                word = (word + c)[-12:] if (prev and (prev.isalnum() or prev in "_$")) else c
+            else:
+                word = ""
+            prev = c
+        i += 1
+    return "".join(code), "".join(bare)
+
+
+def _js_close(s: str, at: int) -> int:
+    """Index of the bracket matching s[at], or -1. Linear, skips strings and templates."""
+    want = {"(": ")", "[": "]", "{": "}"}[s[at]]
+    depth, i = 0, at
+    while i < len(s):
+        c = s[i]
+        if c in "'\"`":
+            i = _js_skip_quote(s, i)
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return i if c == want else -1
+        i += 1
+    return -1
+
+
+def _js_split(s: str, sep: str) -> list:
+    """Split at top-level `sep` ("+", ",", "||", "??"), outside strings, templates and brackets. Linear."""
+    parts, depth, start, i = [], 0, 0, 0
+    while i < len(s):
+        c = s[i]
+        if c in "'\"`":
+            i = _js_skip_quote(s, i)
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and s.startswith(sep, i):
+            if sep == "+" and (s[i + 1:i + 2] in ("+", "=") or s[i - 1:i] == "+"):
+                i += 1
+                continue
+            parts.append(s[start:i])
+            start = i + len(sep)
+            i += len(sep)
+            continue
+        i += 1
+    parts.append(s[start:])
+    return parts
+
+
+def _js_unescape(body: str):
+    """The text of a string body, or None for an escape we don't fold (legacy octal, a bad \\u or \\x)."""
+    out, i = [], 0
+    while i < len(body):
+        c = body[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        nx = body[i + 1:i + 2]
+        if nx == "x":
+            h = body[i + 2:i + 4]
+            if not re.fullmatch(r"[0-9a-fA-F]{2}", h):
+                return None
+            out.append(chr(int(h, 16)))
+            i += 4
+        elif nx == "u":
+            m = re.match(r"\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4})", body[i + 2:i + 10])
+            if not m:
+                return None
+            cp = int(m.group(1) or m.group(2), 16)
+            if cp > 0x10FFFF:
+                return None
+            out.append(chr(cp))
+            i += 2 + m.end()
+        elif nx.isdigit() and (nx != "0" or body[i + 2:i + 3].isdigit()):
+            return None                              # legacy octal: not folded
+        elif nx == "\r":
+            i += 3 if body[i + 2:i + 3] == "\n" else 2
+        else:
+            out.append(_JS_ESC.get(nx, nx))
+            i += 2
+    return "".join(out)
+
+
+def _js_template(s: str, env: dict, budget: list, depth: int):
+    """The text of a template string that is exactly s (`...${x}...`), or None."""
+    if _js_skip_quote(s, 0) != len(s):
+        return None
+    out, i, lit = [], 1, 1
+    while i < len(s) - 1:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "$" and s[i + 1:i + 2] == "{":
+            body = _js_unescape(s[lit:i])
+            end = _js_close(s, i + 1)
+            if body is None or end < 0:
+                return None
+            v = _js_eval(s[i + 2:end], env, budget, depth + 1)
+            if v is None:
+                return None
+            out += [body, v]
+            i = lit = end + 1
+            continue
+        i += 1
+    body = _js_unescape(s[lit:-1])
+    if body is None:
+        return None
+    v = "".join(out) + body
+    return v if len(v) <= JS_FOLD_VALUE_MAX else None
+
+
+def _js_eval(expr: str, env: dict, budget: list, depth: int = 0):
+    """The string an expression surely builds, or None. Handles string literals, + , a || b / a ?? b when every
+    side folds to the same value, template strings, known names, the home folder (as "~"), __dirname /
+    process.cwd() (as "."), path.join/resolve, [..].join(sep), process.env[<key>] and String.fromCharCode.
+    Nothing is run. Every call spends its length from the file's budget; a value is never cut short."""
+    s = expr.strip()
+    if not s or len(s) > JS_FOLD_EXPR_MAX or depth > JS_FOLD_DEPTH:
+        return None
+    budget[0] -= len(s)
+    if budget[0] < 0:
+        raise _FoldBudget()
+    if s[0] == "(" and _js_close(s, 0) == len(s) - 1:
+        return _js_eval(s[1:-1], env, budget, depth + 1)
+    for op in ("||", "??"):
+        alts = _js_split(s, op)
+        if len(alts) > 1:
+            vals = {_js_eval(a, env, budget, depth + 1) for a in alts}
+            return vals.pop() if len(vals) == 1 and None not in vals else None
+    plus = _js_split(s, "+")
+    if len(plus) > 1:
+        out = []
+        for p in plus:
+            v = _js_eval(p, env, budget, depth + 1)
+            if v is None:
+                return None
+            out.append(v)
+        v = "".join(out)
+        return v if len(v) <= JS_FOLD_VALUE_MAX else None
+    if s[0] in "'\"":
+        if _js_skip_quote(s, 0) != len(s) or s[-1] != s[0]:
+            return None
+        v = _js_unescape(s[1:-1])
+        return v if v is not None and len(v) <= JS_FOLD_VALUE_MAX else None
+    if s[0] == "`":
+        return _js_template(s, env, budget, depth)
+    sh = env.get("\0shadow", ())
+    if _JS_HOME_EXPR.fullmatch(s):
+        return None if sh and re.search(r"\b(?:" + "|".join(sh) + r")\b", s) else "~"
+    if _JS_DIR_EXPR.fullmatch(s):
+        return None if "process" in sh and "process" in s else "."
+    if _JS_IDENT.fullmatch(s):
+        return env.get(s)
+    m = re.match(r"process\s*\.\s*env\s*\[", s)
+    if m and "process" in sh:
+        return None
+    if m and _js_close(s, m.end() - 1) == len(s) - 1:
+        key = _js_eval(s[m.end():-1], env, budget, depth + 1)
+        return "~" if key in ("HOME", "USERPROFILE") else None
+    m = re.match(r"String\s*\.\s*fromCharCode\s*\(", s)
+    if m and "String" in sh:
+        return None
+    if m and _js_close(s, m.end() - 1) == len(s) - 1:
+        nums = s[m.end():-1].split(",")
+        if all(re.fullmatch(r"\s*(?:0|[1-9]\d{0,6})\s*", x) for x in nums if x.strip()):
+            try:
+                v = "".join(chr(int(x) & 0xFFFF) for x in nums if x.strip())   # JavaScript keeps the low 16 bits
+            except (ValueError, OverflowError):
+                return None
+            return v if len(v) <= JS_FOLD_VALUE_MAX else None
+        return None
+    m = re.match(r"([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*){0,3})\s*\(", s)
+    if m and _js_close(s, m.end() - 1) == len(s) - 1:
+        if re.sub(r"\s+", "", m.group(1)) not in _JS_JOINERS or "path" in sh:
+            return None
+        vals = []
+        for a in _js_split(s[m.end():-1], ","):
+            if not a.strip():
+                continue
+            v = _js_eval(a, env, budget, depth + 1)
+            if v is None:
+                return None
+            vals.append(v)
+        v = "/".join(x for x in vals if x != "") or "."
+        return v if len(v) <= JS_FOLD_VALUE_MAX else None
+    if s[0] == "[":
+        end = _js_close(s, 0)
+        m = re.match(r"\s*\.\s*join\s*\(", s[end + 1:]) if end > 0 else None
+        if m and _js_close(s, end + m.end()) == len(s) - 1:
+            arg = s[end + 1 + m.end():-1]
+            sep = _js_eval(arg, env, budget, depth + 1) if arg.strip() else ","
+            if "Array" in sh:
+                return None
+            vals, items = [], _js_split(s[1:end], ",")
+            if items and not items[-1].strip():
+                items = items[:-1]                   # [a, b,] : one trailing comma
+            for a in items:
+                if not a.strip():
+                    return None                      # a hole ([a, , b]) joins as "" in JavaScript: not folded
+                v = _js_eval(a, env, budget, depth + 1)
+                if v is None:
+                    return None
+                vals.append(v)
+            if sep is None:
+                return None
+            v = sep.join(vals)
+            return v if len(v) <= JS_FOLD_VALUE_MAX else None
+    return None
+
+
+_JS_SHADOWABLE = ("path", "os", "homedir", "userInfo", "String", "process", "Array")
+_JS_SAFE_BIND = re.compile(r"\s*(?:require\s*\(\s*['\"](?:node:)?(?:path|os)['\"]\s*\)|await\s+import\s*\(\s*['\"](?:node:)?(?:path|os)['\"]\s*\))\s*[;,\n]")
+
+
+def _js_shadowed(text: str) -> set:
+    """Which of path, os, homedir, userInfo, String, process could mean something else here: the name appears
+    anywhere but as `NAME.` (a property read) or on a plain require/import of the real module. Coarse on purpose:
+    parameters, destructuring of any shape and imports all count. A changed method (path.join = ..., anything
+    .prototype, String.fromCharCode = ...) marks them all. Over-covering only turns a known path into a note."""
+    if re.search(r"\.\s*(?:join|resolve|normalize|fromCharCode|homedir|userInfo|env|posix|win32)\s*(?:&&|\|\||\?\?)?=(?![=>])|\bprototype\b|"
+                 r"\bdefinePropert(?:y|ies)\b|\bsetPrototypeOf\b|\bgetPrototypeOf\b|__proto__|\bObject\s*\.\s*assign\b|\bReflect\b|"
+                 r"\[\s*['\"`](?:join|resolve|normalize|fromCharCode|homedir|userInfo|env|posix|win32)['\"`]\s*\]\s*(?:&&|\|\||\?\?)?=(?![=>])", text):
+        return set(_JS_SHADOWABLE)
+    safe_lines = {m.start() for m in re.finditer(
+        r"(?m)^[ \t]*(?:(?:const|let|var)\s+(?:[A-Za-z_$][\w$]*|\{[A-Za-z0-9_$, \t]{0,200}\})\s*=\s*require\s*\(\s*['\"](?:node:)?(?:path|os)['\"]\s*\)"
+        r"|import\s+(?:[A-Za-z_$][\w$]*|\*\s+as\s+[A-Za-z_$][\w$]*|\{[A-Za-z0-9_$, \t]{0,200}\})\s+from\s+['\"](?:node:)?(?:path|os)['\"])"
+        r"[ \t]*;?[ \t]*(?://[^\n]*)?\r?$", text)}
+    line_starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    import bisect
+    out = set()
+    for name in _JS_SHADOWABLE:
+        for m in re.finditer(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", text):
+            if text[m.start() - 1:m.start()] == "." and text[max(0, m.start() - 3):m.start()] != "...":
+                continue                             # a.path: someone else's property (but ...path is a binding)
+            if re.match(r"\s*(?:\?\.|\.)\s*[A-Za-z_$]", text[m.end():m.end() + 40]):
+                continue                             # NAME.prop: a read, not a binding
+            if line_starts[bisect.bisect_right(line_starts, m.start()) - 1] in safe_lines:
+                continue                             # const path = require('path') / import os from 'os'
+            out.add(name)
+            break
+    return out
+
+
+def _js_is_secret(v: str) -> bool:
+    import posixpath
+    raw = v.replace("\\", "/")
+    return bool(STRONG_SECRET_RE.search(raw) or STRONG_SECRET_RE.search(posixpath.normpath(raw)))
+
+
+def _js_first_arg(code: str, at: int, budget: list) -> str | None:
+    """The first argument of the call whose ( is code[at]: up to the first top-level , or the closing ).
+    None when longer than JS_FOLD_EXPR_MAX (a long callback after it never matters). Spends from the budget."""
+    if code[at:at + 1] != "(":
+        return None
+    depth, i, n = 0, at + 1, len(code)
+    while i < n and i - at <= JS_FOLD_EXPR_MAX + 1:
+        c = code[i]
+        if c in "'\"`":
+            i = _js_skip_quote(code, i)
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif c == "," and depth == 0:
+            break
+        i += 1
+    budget[0] -= i - at
+    if budget[0] < 0:
+        raise _FoldBudget()
+    if i >= n or i - at > JS_FOLD_EXPR_MAX + 1:
+        return None
+    return code[at + 1:i] if code[at + 1:i].strip() else None
+
+
+def _js_rhs(code: str, at: int, budget: list) -> str | None:
+    """The right-hand side starting at code[at]: up to a top-level ; , or a newline that ends the expression
+    (one that is not finished, or whose next line starts with an operator, goes on). None when longer than
+    JS_FOLD_EXPR_MAX or empty. Spends from the budget."""
+    depth, i, n, out = 0, at, len(code), None
+    while i < n and i - at <= JS_FOLD_EXPR_MAX:
+        c = code[i]
+        if c in "'\"`":
+            i = _js_skip_quote(code, i)
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                out = code[at:i]
+                break
+        elif depth == 0 and c in ";,":
+            out = code[at:i]
+            break
+        elif depth == 0 and c == "\n":
+            before = code[at:i].rstrip()
+            j = i
+            while j < n and j - at <= JS_FOLD_EXPR_MAX and code[j] in " \t\r\n":
+                j += 1
+            if j < n and j - at > JS_FOLD_EXPR_MAX:
+                out = None                           # too much blank space to see whether it goes on: unknown
+                break
+            if not before or before[-1] in "+-*/%&|^?:=,.([{<>!~" or (j < n and code[j] in "+-*/%&|^?:.[=<>"):
+                i = j                                # the expression goes on: a +\n b, a\n  .concat(b)
+                continue
+            out = code[at:i]
+            break
+        i += 1
+    else:
+        out = code[at:i] if i >= n else None
+    budget[0] -= i - at
+    if budget[0] < 0:
+        raise _FoldBudget()
+    return out if out is not None and out.strip() and len(out) <= JS_FOLD_EXPR_MAX else None
+
+
+def _js_secret_paths(text: str) -> tuple[list, list, str]:
+    """([(line, path)], [(line, text)], gap) for a JavaScript/TypeScript file, read as text (nothing is run).
+    RED side, best effort: secret-file paths it builds from pieces (an outside tester: `~/.aws/credentials`
+    from fragments, read, handed to a helper in another file that sends it). Safety net, coarse on purpose:
+    when the file touches the home folder in any spelling, every file read whose path we can't fold to a known
+    value is returned, so the caller never leaves it GREEN. Anything that confuses the reading (a fake
+    assignment in a string, a regex, a long expression) only makes a value unknown, never a wrong known one.
+    Linear: one strip pass, and the folding spends from a budget of a few times the file's size."""
+    import bisect
+    home = bool(_JS_HOME_ANY.search(text))
+    if len(text) > JS_FOLD_MAX_BYTES:
+        return [], [], ("too large for secret-path folding" if home else "")
+    nl = [i for i, c in enumerate(text) if c == "\n"]
+
+    def line_of(pos):
+        return bisect.bisect_right(nl, pos) + 1
+
+    code, bare = _js_strip(text)
+    home = home or bool(_JS_HOME_ANY.search(code)) or bool(re.search(r"\\[ux]", bare))   # an escape in code itself
+    shadow = _js_shadowed(code) | _js_shadowed(text)
+    events = [(m.start(), "a", m) for m in _JS_ASSIGN_RE.finditer(text)]
+    rpos = {m.end() - 1 for m in _JS_READ_RE.finditer(text)} | {m.end() - 1 for m in _JS_READ_RE.finditer(code)}
+    events += [(p, "r", None) for p in rpos]
+    events.sort(key=lambda e: e[0])
+    env, built, unresolved, capped, seen_built = {"\0shadow": tuple(sorted(shadow))}, [], [], False, set()
+    bare_env = {"\0shadow": tuple(sorted(shadow))}
+    reads = sum(1 for e in events if e[1] == "r")
+    budget = [8 * len(text) + 200_000]
+    try:
+        for pos, kind, m in events:
+            if kind == "a":
+                name, op = m.group(1), m.group(2)
+                real = bare[m.start():m.end()] == text[m.start():m.end()]   # not inside a string or comment
+                if not real and code[m.start():m.end()] != text[m.start():m.end()]:
+                    continue                         # inside a comment: not code at all
+                rhs = _js_rhs(code, m.end(), budget) if real else None
+                v = _js_eval(rhs, env, budget) if rhs is not None else None
+                if op == "+" and v is not None:
+                    v = env[name] + v if name in env else None
+                    if v is not None and len(v) > JS_FOLD_VALUE_MAX:
+                        v = None
+                elif op:
+                    v = None
+                if v is None:
+                    env.pop(name, None)              # unknown from here on (a string that looks like p = '...' too)
+                    continue
+                if name in env or len(env) < JS_FOLD_BINDINGS_MAX:
+                    env[name] = v
+                else:
+                    capped = True
+                if _js_is_secret(v):
+                    ln = line_of(pos)
+                    if ln not in seen_built:
+                        seen_built.add(ln)
+                        built.append((ln, v))
+                continue
+            src = code if code[pos:pos + 1] == "(" else text   # a read our stripping hid is still judged
+            first = _js_first_arg(src, pos, budget)
+            v = _js_eval(first, env, budget) if first is not None else None
+            # the net judges the path WITHOUT names: a name can be shadowed, destructured or reassigned in ways a
+            # text reader can't follow, so only a path built from literals alone counts as known
+            v0 = _js_eval(first, dict(bare_env), budget) if first is not None else None
+            ln = line_of(pos)
+            hit = next((x for x in (v, v0) if x is not None and _js_is_secret(x)), None)
+            if hit is not None:
+                if ln not in seen_built:
+                    seen_built.add(ln)
+                    built.append((ln, hit))
+            elif v0 is None and home:
+                unresolved.append((ln, text[max(0, pos - 60):pos + 80].replace("\n", " ").strip()[:140]))
+    except _FoldBudget:
+        budget_gap = True
+    else:
+        budget_gap = False
+    if home:                                         # a read function aliased or passed around: not judged, so a note
+        named = 0
+        for m in _JS_READ_NAMED.finditer(text):
+            if re.match(r"\s*(?:['\"`]\s*\]\s*)?(?:\?\.\s*)?\(", text[m.end():m.end() + 8]):
+                continue
+            named += 1
+            if named > SECRET_MARK_MAX:
+                budget_gap = True
+                break
+            if True:
+                unresolved.append((line_of(m.start()), text[max(0, m.start() - 60):m.end() + 60]
+                                   .replace("\n", " ").strip()[:140]))
+    if budget_gap:
+        return built, unresolved, ("too much to fold for secret paths; not every file read was judged" if home else "")
+    gap = "too many names to follow; not every file read was judged" if capped and home and reads else ""
+    return built, unresolved, gap
+
+
+_PY_RISKY_MODS = {"os", "posix", "nt", "subprocess", "commands", "popen2", "pty", "socket", "builtins", "__builtin__",
+                  "ctypes", "importlib", "urllib", "urllib2", "requests", "httplib", "http"}
+_PY_ALIAS_CALLS = re.compile(r"system|popen\w*|exec\w*|spawn\w*|fork\w*|call|run|Popen|check_output|check_call|"
+                             r"getoutput|getstatusoutput|connect|create_connection|urlopen|urlretrieve|get|post|put|"
+                             r"request|Request|HTTPConnection|HTTPSConnection|import_module|__import__|eval|compile|"
+                             r"CDLL|cdll")
+_PY_IMPORT_STMT = re.compile(r"(?:^|[;:])[ \t]*import[ \t]+([^\n;#]+)", re.M)
+_PY_FROM_STMT = re.compile(r"(?:^|[;:])[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+\(?([^\n;#)]+)", re.M)
+_PY2_EXEC_STMT = r"(?:^|[;:])[ \t]*exec[ \t]+[\"'(\w]"
+
+
+def _py_alias_rx(text: str):
+    """For a Python file the parser can't read (an outside tester: a Python 2 setup.py with `import os as o;
+    o.system(...)`): a rule matching a risky module used through any alias (several per line, after ; too), a
+    risky function imported under another name, and the Python 2 `exec "..."` statement. Text only."""
+    body = text[:PY_FOLD_MAX_BYTES]
+    mods, funcs = set(), set()
+    for m in list(_PY_IMPORT_STMT.finditer(body))[:2000]:
+        for clause in m.group(1).split(","):
+            parts = clause.split()
+            if len(parts) == 3 and parts[1] == "as" and parts[0].split(".")[0] in _PY_RISKY_MODS:
+                mods.add(parts[2])
+    for m in list(_PY_FROM_STMT.finditer(body))[:2000]:
+        if m.group(1).split(".")[0] not in _PY_RISKY_MODS:
+            continue
+        for clause in m.group(2).split(","):
+            parts = clause.split()
+            if parts and _PY_ALIAS_CALLS.fullmatch(parts[0]):
+                funcs.add(parts[2] if len(parts) == 3 and parts[1] == "as" else parts[0])
+            elif len(parts) == 3 and parts[1] == "as" and parts[0] in ("request", "client", "subprocess", "util"):
+                mods.add(parts[2])                   # from urllib import request as r; never environ, path, ...
+    mods = set(sorted(x for x in mods if re.fullmatch(r"[A-Za-z_]\w{0,60}", x) and x != "_")[:200])
+    funcs = set(sorted(x for x in funcs if re.fullmatch(r"[A-Za-z_]\w{0,60}", x) and x != "_")[:200])
+    parts = [_PY2_EXEC_STMT]
+    if mods:
+        parts.append(r"(?<![\w.])(?:" + "|".join(sorted(re.escape(n) for n in mods)) + r")\s*\.\s*(?:\w+\s*\.\s*)?(?:"
+                     + _PY_ALIAS_CALLS.pattern + r")\s*\(")
+    if funcs:
+        parts.append(r"(?<![\w.])(?:" + "|".join(sorted(re.escape(n) for n in funcs)) + r")\s*\(")
+    return re.compile("|".join(parts), re.M)
 
 
 def _py_secret_paths(text: str) -> tuple[list, str]:
@@ -1262,6 +1891,12 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
         js_ext = (".js", ".cjs", ".mjs", ".ts", ".mts", ".cts", ".jsx", ".tsx")
         is_js, is_py = ext in js_ext, ext in (".py", ".pyw")
         langs = (JS_EXEC_RE,) if is_js else (PY_EXEC_RE,) if is_py else (JS_EXEC_RE, PY_EXEC_RE)
+        if is_py and py_hit is False:            # it doesn't parse (Python 2?): aliases too, o.system after import os as o
+            alias_rx = _py_alias_rx(text)
+            if alias_rx is not None:
+                langs = langs + (alias_rx,)
+            if len(marks.setdefault("pyparsefail", set())) < 100_000:
+                marks["pyparsefail"].add(path)
         comment = ("//",) if is_js else ("#",) if is_py else ("//", "#")
         if py_hit and len(ex) < 100_000:
             ex.setdefault(path, py_hit)
@@ -1329,6 +1964,24 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     continue
                 if len(marks["read"]) < SECRET_MARK_MAX + MAX_FINDINGS:
                     marks["read"].append((path, i, f"(a secret path built from pieces: {built[:100]})"))
+                else:
+                    marks["cut"] = True
+        if ext in (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts"):   # the same, in JavaScript
+            literal = {ln_no for p, ln_no, _ in marks["read"][first_mark:] if p == path}
+            built_paths, home_reads, gap = _js_secret_paths(text)
+            if gap and len(marks.setdefault("gaps", [])) < 50:
+                marks["gaps"].append(f"{safe(path)}: {gap}")
+            for i, built in built_paths:
+                if i in literal:
+                    continue
+                if len(marks["read"]) < SECRET_MARK_MAX + MAX_FINDINGS:
+                    marks["read"].append((path, i, f"(a secret path built from pieces: {built[:100]})"))
+                else:
+                    marks["cut"] = True
+            hr = marks.setdefault("homeread", [])
+            for i, t in home_reads:
+                if len(hr) < SECRET_MARK_MAX:
+                    hr.append((path, i, t))
                 else:
                     marks["cut"] = True
     # read a secret, then send it (within 4 lines), in code
@@ -1402,6 +2055,11 @@ def cross_file(findings: list, marks: dict) -> tuple[list, bool]:
         p, i = next((n for n in nets if n[0] != path), nets[0])
         finding(out, "high", "secret-read-sent-elsewhere", path, line,
                 f"names a secret file; {safe(p)[:80]}:{i} sends over the network", text)
+    for path, line, text in marks.get("homeread", [])[:SECRET_MARK_MAX]:   # a person looks: never GREEN
+        p, i = next((n for n in nets if n[0] != path), nets[0])
+        finding(out, "medium", "home-file-read-sent-elsewhere", path, line,
+                f"reads a file in the home folder whose name we could not work out; {safe(p)[:80]}:{i} sends over "
+                "the network", text)
     return out, truncated
 
 
@@ -1711,7 +2369,8 @@ MAX_FINDINGS = 5000
 
 
 def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | None = None, cut: set | None = None,
-              extra_dirs=(), binary: set | None = None, direct: bool = True, budget: list | None = None):
+              extra_dirs=(), binary: set | None = None, direct: bool = True, budget: list | None = None,
+              parsefail: set | None = None):
     """((path, (line, text)) or None, gap): the first file reached from a hook's candidates that runs commands,
     following local imports up to IMPORT_HOPS hops. gap is "deep" when the chain goes deeper than that, "files" when
     it has more files than we follow, "" otherwise: the caller reports it so the verdict is INCOMPLETE, never GREEN. direct_docs: text/doc files that count only
@@ -1720,7 +2379,7 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
     frontier = [c for c in cands]
     seen = set()
     entry_dirs = {posixpath.dirname(c) for c in cands} | set(extra_dirs)   # where absolute imports start
-    was_cut = was_bin = False
+    was_cut = was_bin = was_py2 = False
     budget = budget if budget is not None else [HOOK_FOLLOW_BUDGET]   # one budget per scan, shared by every hook
     budget[0] -= 1
     if budget[0] < 0:
@@ -1730,7 +2389,8 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
         for c in frontier:
             if binary and c in binary and c not in seen and (hop > 0 or direct):
                 was_bin = True                       # what runs here was skipped as binary: not read
-            real = c in anyexec or c in imports or (hop == 0 and bool(direct_docs) and c in direct_docs)
+            real = c in anyexec or c in imports or (hop == 0 and bool(direct_docs) and c in direct_docs) or \
+                bool(parsefail and c in parsefail)
             if c in seen or not real:                # only files that exist count toward the cap
                 continue
             if len(seen) >= 2000:
@@ -1742,6 +2402,8 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
                 return (c, direct_docs[c]), ""
             if cut and c in cut:
                 was_cut = True                       # this file imports more than we kept: not all was followed
+            if parsefail and c in parsefail:
+                was_py2 = True                       # Python the parser can't read (Python 2?): only the line rules ran
             for spec in imports.get(c, []):
                 if spec.startswith("~"):             # absolute Python import: the file's folder, the entry's, the root
                     bases = {posixpath.dirname(c), "", *entry_dirs}
@@ -1757,14 +2419,15 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
                     for e in HOOK_EXTS:              # only files that exist go forward (outside review: memory)
                         p = t + e
                         if p not in seen and (p in anyexec or p in imports or (binary and p in binary)
-                                              or (direct_docs and p in direct_docs)):
+                                              or (direct_docs and p in direct_docs) or (parsefail and p in parsefail)):
                             nxt.add(p)
         frontier = nxt
         if not frontier:
             break
     # Past the last hop: a real file we did not read through that runs code or imports more is a gap (Dec 7 2026).
-    beyond = [c for c in frontier if c not in seen and (c in anyexec or c in imports or (binary and c in binary))]
-    return None, "deep" if beyond else "files" if was_cut else "binary" if was_bin else ""
+    beyond = [c for c in frontier if c not in seen and (c in anyexec or c in imports or (binary and c in binary)
+                                                        or (parsefail and c in parsefail))]
+    return None, "deep" if beyond else "files" if was_cut else "binary" if was_bin else "py2" if was_py2 else ""
 
 
 def scan(source, allow: list | None = None, today: str | None = None) -> dict:
@@ -1800,29 +2463,35 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
         deeper = ""
         if not hit:                                  # the backend's own local imports (an outside review, Dec 7 2026)
             hit, deeper = _hook_hit(cands, anyexec, imports, cut=marks.get("imports_cut"), extra_dirs=bdirs,
-                                    binary=marks.get("binary"), budget=shared)
+                                    binary=marks.get("binary"), budget=shared, parsefail=marks.get("pyparsefail"))
         if hit:
             finding(findings, "high", "install-time-code", hit[0], hit[1][0],
                     "the local build backend runs code or reaches the network at install", hit[1][1])
+        elif deeper == "py2" and len(marks.setdefault("gaps", [])) < 50:
+            marks["gaps"].append("the local build backend (or a file it imports) is not Python 3; not fully read")
         elif deeper and len(marks.setdefault("gaps", [])) < 50:
             marks["gaps"].append("the local build backend imports more than we follow; not all was read")
     for sp in marks.get("setup_py", []):
         hit, deeper = _hook_hit([sp], anyexec, imports, cut=marks.get("imports_cut"), binary=marks.get("binary"),
-                                budget=shared)
+                                budget=shared, parsefail=marks.get("pyparsefail"))
         if hit:
             finding(findings, "high", "install-time-code", hit[0], hit[1][0],
                     "setup.py (or a module it imports) runs code or reaches the network at install", hit[1][1])
+        elif deeper == "py2" and len(marks.setdefault("gaps", [])) < 50:
+            marks["gaps"].append(f"{safe(sp)}: it (or a file it imports) is not Python 3, so it runs at install not fully read")
         elif deeper and len(marks.setdefault("gaps", [])) < 50:
             marks["gaps"].append(f"{safe(sp)}: imports more than we follow; not all was read")
     flagged = set()
     for hook, cands, _pj, direct in marks.get("hooktargets", []):   # the script an install hook runs, and what it imports
         hit, deeper = _hook_hit(cands, marks.get("anyexec", {}), marks.get("imports", {}),
                                 marks.get("docexec", {}) if direct else {}, marks.get("imports_cut"),
-                                binary=marks.get("binary"), direct=direct, budget=shared)
+                                binary=marks.get("binary"), direct=direct, budget=shared,
+                                parsefail=marks.get("pyparsefail"))
         if deeper and not hit and ("deep", hook) not in flagged and len(marks.setdefault("gaps", [])) < 50:
             flagged.add(("deep", hook))
             marks["gaps"].append({"deep": f"npm '{hook}': its script imports more than {IMPORT_HOPS} levels deep; not all were read",
-                                  "binary": f"npm '{hook}': what it runs was skipped as binary; not read"}.get(
+                                  "binary": f"npm '{hook}': what it runs was skipped as binary; not read",
+                                  "py2": f"npm '{hook}': the Python it runs (or imports) is not Python 3; not fully read"}.get(
                                      deeper, f"npm '{hook}': its script imports too many files to follow; not all were read"))
         if hit and (hook, hit[0]) not in flagged:
             flagged.add((hook, hit[0]))

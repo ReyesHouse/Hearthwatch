@@ -3,8 +3,21 @@
 ## 0.5.0 (2026-12-07)
 
 An outside reviewer ran 13 inert probes against 0.4.1: 11 came back GREEN and 2 YELLOW. Then it reviewed the fixes
-five more times and found more ways around them (and two false REDs the fixes caused), until it approved. Every trick is a kennel case now (99 in all, plus honest look-alikes
+five more times and found more ways around them (and two false REDs the fixes caused), until it approved. Every trick is a kennel case now (107 in all, plus honest look-alikes
 that must stay calm), and the 0.4.1 code fails 37 of the first 91. Thank you, reviewer.
+
+- **A secret path built in pieces in JavaScript** (found by an outside tester before release): `~/.aws/credentials`
+  made from string fragments, read, and handed to a helper in another file that sends it came back GREEN. Paths
+  built from literals, `+`, template strings, `os.homedir()`/`process.env.HOME`, `path.join`/`resolve`,
+  `[..].join` and `String.fromCharCode` are now worked out, and a secret one pairs with the network call like a
+  literal path (RED). Safety net, coarse on purpose: in a JavaScript file that touches the home folder in any
+  spelling, every file read whose path is not built from literals alone is a medium note
+  (`home-file-read-sent-elsewhere`), so a hidden home-folder read is never GREEN. Honest tools that read their own
+  config through a variable get YELLOW notes; that is the price. Ten review rounds went into this one.
+- **`python3 -mevil`** (the module glued to `-m`, or `-um evil`) is followed into the module like `-m evil`.
+- **Python 2 install code**: a `setup.py` (or a file it, a build backend or a hook imports) that Python 3 can't parse
+  is read with the line rules plus its aliases (`import os as o; o.system(...)`, the `exec "..."` statement), and if
+  nothing is found it is a gap (INCOMPLETE), never GREEN.
 
 - **Wrapper long flags with a separate value** (found by an outside tester before release): `env --chdir /tmp`,
   `timeout --signal TERM 5`, `sudo --user nobody`, `stdbuf --output L` and `ionice --class idle` made the value look
