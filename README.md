@@ -378,9 +378,16 @@ it does not.
 - `check_repo` JavaScript secret paths (since 0.5.0): JavaScript is read as text, not run or parsed, so it can't
   follow every way a program can name things. A JavaScript file that touches the home folder gets a medium note
   for every file read whose path isn't built from literals alone (so honest config readers get YELLOW notes), and
-  shadowed or modified `path`/`os`/`String`/`Array` are never trusted. Fully dynamic spellings that hide BOTH the
-  home folder and the read (`require('o'+'s')` with `g['proc'+'ess']`, a read function looked up by a computed name
-  and called later) can still slip by.
+  shadowed or modified `path`/`os`/`String`/`Array` are never trusted. In such a file the `fs` module must also
+  appear in plain shapes only (`const fs = require('fs')`, a plain destructure or a plain `import`, then `fs.name`
+  called or read); anything else (`fs[method]`, `(fs)[m]`, `fs.valueOf()`, an alias, passing it along, an escaped
+  module name) is one note for the file.
+  What can still slip by (GREEN, never a false RED): a file that hides both the home folder (`require('o'+'s')`
+  with `g['proc'+'ess']`, or a path passed in from elsewhere) and the read (fetched without naming `fs`, for example
+  from a global or a module name built at run time); code crafted to fool the text reader's view of strings,
+  templates or regex literals (telling a regex from a division needs a full JavaScript parser); or an aliased
+  copy or link call (`fs.cp`, `fs.link`, `fs.symlink` under another name). A read written inside a string or a
+  comment counts as an example, not a known read: at most a medium note in a home-folder file, never RED.
 - `check_repo` Python 2: install-time Python that doesn't parse as Python 3 is read with line rules only; if
   nothing is found it is INCOMPLETE.
   A Python file with a name of more than 2000 dotted parts (or a bare list of over 2000 `1.` `2.` lines

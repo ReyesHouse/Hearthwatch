@@ -631,7 +631,8 @@ _JS_HOME_EXPR = re.compile(r"(?:(?:[A-Za-z_$][\w$]*|require\s*\(\s*['\"](?:node:
 _JS_DIR_EXPR = re.compile(r"__dirname|__filename|process\s*\.\s*cwd\s*\(\s*\)|import\s*\.\s*meta\s*\.\s*(?:dirname|filename)")
 # file reads, in any call form: fs.readFileSync(, fs['readFileSync'](, fs.readFileSync?.(, fs.promises.open(, Bun.file(
 _JS_READ_RE = re.compile(r"\b(?:readFileSync|readFile|createReadStream|readSync|openSync|readJsonSync|readJson|"
-                         r"readTextFileSync|readTextFile|readlinkSync|opendirSync)\b\s*(?:['\"`]\s*\]\s*)?(?:\?\.\s*)?\(|"
+                         r"readTextFileSync|readTextFile|readlinkSync|opendirSync|ReadStream|FileReadStream|"
+                         r"copyFileSync|copyFile|cpSync|cp|linkSync|link|symlinkSync|symlink)\b\s*(?:['\"`]\s*\]\s*)?(?:\?\.\s*)?\(|"
                          r"\.\s*open\b\s*(?:\?\.\s*)?\(|\bBun\s*\.\s*file\s*\(|\bopenAsBlob\s*(?:\?\.\s*)?\(|"
                          r"(?<![\w$])(?:open|read)\s*(?:\?\.\s*)?\(|\]\s*(?:\?\.\s*)?\((?!\s*\))")
 # NAME = / NAME += (not ==, =>, a.b =)
@@ -642,10 +643,138 @@ _JS_ESC = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0"
            '"': '"', "`": "`", "/": "/", "$": "$", "\n": "", " ": "", " ": ""}
 # a read function named but not called right there: aliased, destructured, .call()-ed, passed around
 _JS_READ_NAMED = re.compile(r"\b(?:readFileSync|readFile|createReadStream|readSync|openSync|openAsBlob|open|"
-                            r"readJsonSync|readJson|readTextFileSync|readTextFile)\b(?!\s*(?:\?\.\s*)?\()")
+                            r"readJsonSync|readJson|readTextFileSync|readTextFile|ReadStream|FileReadStream|"
+                            r"copyFileSync|copyFile|cpSync|linkSync|symlinkSync)\b(?!\s*(?:\?\.\s*)?\()")
 _JS_REGEX_BEFORE = set("(,=:[!&|?{};+-*%~^<>") | {""}
 _JS_REGEX_WORDS = {"return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield",
                    "await", "instanceof"}
+
+
+_JS_FS_LIT = re.compile(r"(['\"`])(?:node:)?fs(?:/promises)?\1")
+_JS_FS_IDENT = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*(?![\w$])")
+_JS_FS_STEP = re.compile(r"\s*(\?\.|\.)\s*([A-Za-z_$][\w$]*)")
+_JS_PLAIN_NAME = r"[A-Za-z_$][\w$]*"
+_JS_PLAIN_PATTERN = r"\{[\s\w$:,]*\}"                    # { a, b: c }: names only, no strings, keys, rest, defaults
+_JS_LHS = r"(?:" + _JS_PLAIN_NAME + "|" + _JS_PLAIN_PATTERN + ")"
+# const fs = require('fs'), or later in one declaration list of plain requires: const os = require('os'), fs = ...
+_JS_REQ_BEFORE = re.compile(r"\b(?:const|let|var)\s+(?:" + _JS_LHS + r"\s*=\s*require\s*\(\s*['\"`][^'\"`\n\\]{1,80}['\"`]"
+                            r"\s*\)(?:\s*\.\s*promises)?\s*,\s*)*(" + _JS_LHS + r")\s*=\s*require\s*\(\s*$")
+_JS_REQ_AFTER = re.compile(r"\s*\)(\s*\.\s*promises\b)?[ \t]*(?:[;,}]|$|[\r\n]\s*(?:[A-Za-z_$}{'\";]|$))")
+_JS_IMP_BEFORE = re.compile(r"(?:^|[;}\n\r])\s*import\s+(?:(" + _JS_PLAIN_NAME + r")\s*,\s*)?(?:(\*\s*as\s+"
+                            + _JS_PLAIN_NAME + r")|(" + _JS_PLAIN_PATTERN + r")|(" + _JS_PLAIN_NAME
+                            + r"))\s+from\s*$|(?:^|[;}\n\r])\s*import\s*$")
+_JS_IMP_AFTER = re.compile(r"\s*(?:;|\n|\r|$|\b(?:with|assert)\b)")
+_JS_FS_ODD_STEPS = {"valueOf", "constructor", "__proto__", "prototype", "bind", "call", "apply", "then", "default",
+                    "__defineGetter__", "__lookupGetter__", "__lookupSetter__"}
+_JS_MODULE_KEYS = {"promises", "default", "constants"}
+FS_LITERALS_MAX = 200                                     # fs module mentions checked per file; more is a gap
+_JS_SHORT_STR = re.compile(r"(['\"`])((?:(?!\1)[^\n\\]|\\(?:\r\n|[\s\S])){1,80})\1")
+_JS_FS_SPEC = re.compile(r"(?:node:)?fs(?:/promises)?")
+_JS_MODULE_CALLEE = re.compile(r"(?:\b(?:require|import|from|getBuiltinModule|_load|binding)\b|\()\s*\(?\s*$")
+_JS_REGEX_BODY = re.compile(r"/( +)/")
+_JS_FS_HINT = re.compile(r"\bfs\b|\brequire\b|\bimport\b|getBuiltinModule")
+
+
+def _js_fs_unfollowable(code: str, bare: str, text: str = "") -> tuple:
+    """(pos or None, gap): the first place where the fs module is used in a shape a text reader can't follow.
+    An outside tester (Dec 8): `fn = fs[method]` beside an explicit homedir came back GREEN, and a review of a
+    taint-tracking repair found a new spelling each round ((fs)[m], fs.valueOf()[m], escaped string keys, ...).
+    So this is a whitelist, not a list of tricks: every mention of the module ('fs', 'node:fs', 'fs/promises' as a
+    real string literal) must be `NAME = require('fs')` (optionally .promises), `{a, b: c} = require('fs')`, or a
+    plain `import ... from 'fs'`; every later use of a name bound to the module must be `name.x...` (called or
+    read), never computed, aliased, passed, spread, reassigned or turned back into the module (valueOf, bind,
+    then, ...). Anything else is unfollowable: one note for the file, and the scan stops. Honest code almost always
+    has these plain shapes. Linear: bounded look-back per mention, a set lookup per identifier."""
+    bindings, decl = set(), set()
+    mentions = 0
+    u = re.search(r"\\u", bare)
+    if u:
+        return u.start(), False                           # f\u0073 or readFil\u0065Sync: a name spelled with an escape
+    for s in _JS_SHORT_STR.finditer(code):
+        body = s.group(2)
+        if "\\" not in body or "${" in body or bare[s.start():s.start() + 1] != code[s.start():s.start() + 1]:
+            continue
+        v = _js_unescape(body)
+        if v is None:
+            if _JS_MODULE_CALLEE.search(code[max(0, s.start() - 40):s.start()]):
+                return s.start(), False                   # an escape we can't decode where a module is named
+        elif _JS_FS_SPEC.fullmatch(v):
+            return s.start(), False                       # 'f\x73' / from 'f\x73': the fs module, escaped
+    for m in _JS_FS_LIT.finditer(code):
+        p = m.start()
+        if bare[p:p + 1] != code[p:p + 1]:
+            continue                                      # inside another string or a comment: not a mention
+        mentions += 1
+        if mentions > FS_LITERALS_MAX:
+            return None, True
+        before = code[max(0, p - 300):p]
+        rb = _JS_REQ_BEFORE.search(before)
+        ra = _JS_REQ_AFTER.match(code, m.end()) if rb else None
+        if rb and ra:
+            lhs = rb.group(1)
+            off = p - len(before) + rb.start(1)
+            if lhs.startswith("{"):
+                for part in lhs[1:-1].split(","):
+                    kv = [x.strip() for x in part.split(":")]
+                    if len(kv) == 2 and kv[0] in _JS_MODULE_KEYS:
+                        bindings.add(kv[1])
+                    elif len(kv) == 1 and kv[0] in _JS_MODULE_KEYS:
+                        bindings.add(kv[0])
+            else:
+                bindings.add(lhs)
+            decl.update(range(off, off + len(lhs)))
+            continue
+        ib = _JS_IMP_BEFORE.search(before)
+        if ib and _JS_IMP_AFTER.match(code, m.end()):
+            off = p - len(before)
+            for g in (1, 2, 4):
+                if ib.group(g):
+                    bindings.add(ib.group(g).split()[-1])
+            if ib.group(3):
+                for part in ib.group(3)[1:-1].split(","):
+                    w = part.split()
+                    if len(w) == 3 and w[1] == "as" and w[0] in _JS_MODULE_KEYS:
+                        bindings.add(w[2])
+                    elif len(w) == 1 and w[0] in _JS_MODULE_KEYS:
+                        bindings.add(w[0])
+            decl.update(range(off + ib.start(), p))
+            continue
+        return p, False                                   # the module named in any other shape
+    if text:                                              # code our reader took for a regex literal
+        for r in _JS_REGEX_BODY.finditer(code):
+            raw = text[r.start(1):r.end(1)]
+            if raw.strip() and (_JS_FS_HINT.search(raw) or any(x.group(0) in bindings for x in _JS_FS_IDENT.finditer(raw))):
+                return r.start(), False
+    if not bindings:
+        return None, False
+    for m in _JS_FS_IDENT.finditer(bare):                 # not inside strings or comments
+        name, p = m.group(0), m.start()
+        if name not in bindings or p in decl:
+            continue
+        k = p
+        while k > 0 and code[k - 1] in " \t\r\n":
+            k -= 1
+        if k > 0 and code[k - 1] == "." and code[max(0, k - 3):k] != "...":
+            continue                                      # obj.fs: a property, not the module
+        j, steps, last = m.end(), 0, None
+        while steps < 6:
+            s = _JS_FS_STEP.match(code, j)
+            if not s:
+                break
+            if s.group(2) in _JS_FS_ODD_STEPS:
+                return p, False                           # fs.valueOf(), fs.bind(...): the module again
+            last, j, steps = s.group(2), s.end(), steps + 1
+        if steps == 0 or steps >= 6 or last in ("promises", "default"):
+            return p, False                               # the module itself used as a value
+        while j < len(code) and code[j] in " \t\r\n":
+            j += 1
+        if code.startswith("?.", j):
+            j += 2
+            while j < len(code) and code[j] in " \t\r\n":
+                j += 1
+        if code[j:j + 1] == "[":
+            return p, False                               # fs.x[...], fs.x?. [...]
+    return None, False
 
 
 class _FoldBudget(Exception):
@@ -660,6 +789,14 @@ def _js_skip_quote(s: str, i: int) -> int:
     while i < n:
         c, m = s[i], modes[-1]
         if m == "$":                                 # code inside ${ }
+            if s.startswith("//", i):
+                j = s.find("\n", i)
+                i = n if j < 0 else j
+                continue
+            if s.startswith("/*", i):
+                j = s.find("*/", i + 2)
+                i = n if j < 0 else j + 2
+                continue
             if c in "'\"`":
                 modes.append(c)
                 depth.append(0)
@@ -692,13 +829,14 @@ def _js_skip_quote(s: str, i: int) -> int:
     return n
 
 
-def _js_strip(text: str) -> tuple[str, str]:
+def _js_strip(text: str) -> tuple[str, str, bool]:
     """(code, bare): two copies of a JavaScript file with the same length and line breaks, in one linear pass.
     code has comments and regex literals blanked; bare also blanks the inside of strings (a template's ${...}
     stays code). A regex literal is only taken where a value can start (after ( , = : [ ! & | ? { } ; + - * % ~
     ^ < > or a word like return), so `a / b / c` stays division."""
     code, bare = list(text), list(text)
     n, i, prev, word, no_regex_until = len(text), 0, "", "", -1
+    unclosed = False
     while i < n:
         c = text[i]
         if c == "/" and text.startswith("//", i):
@@ -735,6 +873,8 @@ def _js_strip(text: str) -> tuple[str, str]:
             no_regex_until = j                       # no closing / on this line: don't rescan it (linear)
         if c in "'\"`":
             j = _js_skip_quote(text, i)
+            if j >= n and (j - 1 <= i or text[n - 1] != c):
+                unclosed = True                      # runs to the end of the file: the reading may be off from here
             if c == "`":                             # blank the template's text, keep its ${...} as code
                 k, depth = i + 1, 0
                 while k < j - 1:
@@ -748,6 +888,14 @@ def _js_strip(text: str) -> tuple[str, str]:
                         depth, k = 1, k + 2
                         continue
                     if depth:
+                        if text.startswith("//", k):
+                            e = text.find("\n", k)
+                            k = j - 1 if e < 0 else min(e, j - 1)
+                            continue
+                        if text.startswith("/*", k):
+                            e = text.find("*/", k + 2)
+                            k = j - 1 if e < 0 else min(e + 2, j - 1)
+                            continue
                         if text[k] in "'\"`":
                             k = _js_skip_quote(text, k)
                             continue
@@ -768,7 +916,7 @@ def _js_strip(text: str) -> tuple[str, str]:
                 word = ""
             prev = c
         i += 1
-    return "".join(code), "".join(bare)
+    return "".join(code), "".join(bare), unclosed
 
 
 def _js_close(s: str, at: int) -> int:
@@ -1105,7 +1253,7 @@ def _js_secret_paths(text: str) -> tuple[list, list, str]:
         return bisect.bisect_right(nl, pos) + 1
 
     capped = assign_cut = False
-    code, bare = _js_strip(text)
+    code, bare, unclosed = _js_strip(text)
     home = home or bool(_JS_HOME_ANY.search(code)) or bool(re.search(r"\\[ux]", bare))   # an escape in code itself
     shadow = _js_shadowed(code) | _js_shadowed(text)
     events = []
@@ -1150,6 +1298,7 @@ def _js_secret_paths(text: str) -> tuple[list, list, str]:
                         built.append((ln, v))
                 continue
             src = code if code[pos:pos + 1] == "(" else text   # a read our stripping hid is still judged
+            quoted = bare[pos:pos + 1] != text[pos:pos + 1]     # inside a string, comment or regex literal
             first = _js_first_arg(src, pos, budget)
             v = _js_eval(first, env, budget) if first is not None else None
             # the net judges the path WITHOUT names: a name can be shadowed, destructured or reassigned in ways a
@@ -1157,7 +1306,12 @@ def _js_secret_paths(text: str) -> tuple[list, list, str]:
             v0 = _js_eval(first, dict(bare_env), budget) if first is not None else None
             ln = line_of(pos)
             hit = next((x for x in (v, v0) if x is not None and _js_is_secret(x)), None)
-            if hit is not None:
+            if quoted:
+                # an example in a string or comment (an outside tester, Dec 8: a quoted read + an unrelated fetch
+                # came back RED) is not a known read; our own stripping can be fooled, so it stays a note, not silence
+                if hit is not None or (home and v0 is None):
+                    unresolved.append((ln, text[max(0, pos - 60):pos + 80].replace("\n", " ").strip()[:140]))
+            elif hit is not None:
                 if ln not in seen_built:
                     seen_built.add(ln)
                     built.append((ln, hit))
@@ -1167,6 +1321,12 @@ def _js_secret_paths(text: str) -> tuple[list, list, str]:
         budget_gap = True
     else:
         budget_gap = False
+    if home:                                         # the file-system module itself used in a way we can't follow
+        fs_pos, fs_gap = _js_fs_unfollowable(code, bare, text)
+        budget_gap = budget_gap or fs_gap or unclosed
+        if fs_pos is not None:
+            unresolved.append((line_of(fs_pos), "fs module used in a shape we can't follow: "
+                               + text[max(0, fs_pos - 40):fs_pos + 80].replace("\n", " ").strip()[:110]))
     if home:                                         # a read function aliased or passed around: not judged, so a note
         named = 0
         for m in _JS_READ_NAMED.finditer(text):
@@ -1194,6 +1354,43 @@ _PY_ALIAS_CALLS = re.compile(r"system|popen\w*|exec\w*|spawn\w*|fork\w*|call|run
 _PY_IMPORT_STMT = re.compile(r"(?:^|[;:])[ \t]*import[ \t]+([^\n;#]+)", re.M)
 _PY_FROM_STMT = re.compile(r"(?:^|[;:])[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+\(?([^\n;#)]+)", re.M)
 _PY2_EXEC_STMT = r"(?:^|[;:])[ \t]*exec[ \t]+[\"'(\w]"
+
+
+_LINE_BREAKS = frozenset("\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def _py_mask(text: str) -> str:
+    """The same text with the inside of every Python string literal and every # comment blanked (quotes, line
+    breaks and length kept, so .splitlines() lines up). For the Python 2 alias rule only: an outside tester
+    (Dec 8) showed `print "example: o.system('id')"` turning RED. One linear pass; any prefix (r, b, u, f),
+    single or triple quotes; a backslash always skips the next character (true for raw strings' quotes too)."""
+    out, n, i = list(text), len(text), 0
+    while i < n:
+        c = text[i]
+        if c == "#":
+            while i < n and text[i] not in _LINE_BREAKS:
+                out[i] = " "
+                i += 1
+            continue
+        if c in "'\"":
+            q = text[i:i + 3] if text[i:i + 3] in ("'''", '\"\"\"') else c
+            j = i + len(q)
+            while j < n:
+                if text[j] == "\\":
+                    j += 3 if text[j + 1:j + 3] == "\r\n" else 2   # a line continuation in a CRLF file too
+                    continue
+                if text.startswith(q, j):
+                    break
+                if len(q) == 1 and text[j] in _LINE_BREAKS:
+                    break                            # an unclosed one-line string ends at the line break
+                j += 1
+            for k in range(i + len(q), min(j, n)):
+                if text[k] not in _LINE_BREAKS:
+                    out[k] = " "
+            i = min(n, j + len(q))
+            continue
+        i += 1
+    return "".join(out)
 
 
 def _py_alias_rx(text: str):
@@ -1898,10 +2095,14 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
         js_ext = (".js", ".cjs", ".mjs", ".ts", ".mts", ".cts", ".jsx", ".tsx")
         is_js, is_py = ext in js_ext, ext in (".py", ".pyw")
         langs = (JS_EXEC_RE,) if is_js else (PY_EXEC_RE,) if is_py else (JS_EXEC_RE, PY_EXEC_RE)
+        masked = None
         if is_py and py_hit is False:            # it doesn't parse (Python 2?): aliases too, o.system after import os as o
-            alias_rx = _py_alias_rx(text)
+            mtext = _py_mask(text) if len(text) <= PY_FOLD_MAX_BYTES else None   # code, not strings or comments
+            alias_rx = _py_alias_rx(mtext if mtext is not None else text)
             if alias_rx is not None:
                 langs = langs + (alias_rx,)
+            if mtext is not None:
+                masked = mtext.splitlines()
             if len(marks.setdefault("pyparsefail", set())) < 100_000:
                 marks["pyparsefail"].add(path)
         comment = ("//",) if is_js else ("#",) if is_py else ("//", "#")
@@ -1922,7 +2123,8 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     continue
             if not s or s.startswith(comment):
                 continue
-            if py_hit is False and path not in ex and len(ex) < 100_000 and any(rx.search(s) for rx in langs):
+            chk = masked[i - 1] if masked is not None and i <= len(masked) else s
+            if py_hit is False and path not in ex and len(ex) < 100_000 and any(rx.search(chk) for rx in langs):
                 ex[path] = (i, ln[:140])
             if not is_doc and len(mine) <= IMPORTS_PER_FILE and ("require" in s or "import" in s or "from" in s):
                 for m in LOCAL_IMPORT_RE.finditer(s):           # duplicates never count toward the cap (an outside review)
@@ -1959,7 +2161,8 @@ def check_file(path: str, data: bytes, out: list, marks: dict | None = None) -> 
                     marks["cut"] = True
             if NET_RE.search(ln) and len(marks["net"]) < 2 and not any(p == path for p, _ in marks["net"]):
                 marks["net"].append((path, i))      # at most one network line per file, from two files
-            if ext == ".py" and py_hit is False and path not in marks.setdefault("pyexec", {}) and len(marks["pyexec"]) < 50_000 and PY_EXEC_RE.search(ln):
+            if ext == ".py" and py_hit is False and path not in marks.setdefault("pyexec", {}) and len(marks["pyexec"]) < 50_000 and PY_EXEC_RE.search(
+                    masked[i - 1] if masked is not None and i <= len(masked) else ln):   # code, not quoted examples
                 marks["pyexec"][path] = (i, ln[:140])
         if ext in (".py", ".pyw"):                             # a secret path built from pieces (an outside tester, Dec 7 2026)
             literal = {ln_no for p, ln_no, _ in marks["read"][first_mark:] if p == path}

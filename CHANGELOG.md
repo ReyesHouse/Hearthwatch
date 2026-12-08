@@ -17,7 +17,24 @@ that must stay calm), and the 0.4.1 code fails 37 of the first 91. Thank you, re
 - **`python3 -mevil`** (the module glued to `-m`, or `-um evil`) is followed into the module like `-m evil`.
 - **Python 2 install code**: a `setup.py` (or a file it, a build backend or a hook imports) that Python 3 can't parse
   is read with the line rules plus its aliases (`import os as o; o.system(...)`, the `exec "..."` statement), and if
-  nothing is found it is a gap (INCOMPLETE), never GREEN.
+  nothing is found it is a gap (INCOMPLETE), never GREEN. Those rules read code only: the inside of strings and `#`
+  comments is blanked first, so a quoted example (`print "example: o.system('id')"`) is not a RED.
+- **The `fs` module used dynamically** (found by an outside tester before release): `const fn = fs[method]`, called
+  later on a home-folder path, came back GREEN. In a JavaScript file that touches the home folder, the `fs` module
+  now has to appear in plain shapes only (`const fs = require('fs')`, a plain destructure, a plain `import`, then
+  `fs.name` called or read). Anything else is one medium note for the file: `fs[...]`, `(fs)[m]`,
+  `fs.valueOf()[m]`, an alias, passing it along, a computed or quoted destructure key, an odd `require`/`import`
+  call, an escaped module or identifier name (`'f\x73'`, `fs`). A list of allowed shapes, not of known
+  tricks: two review rounds found a new trick each time a list of tricks was tried. Also new read calls:
+  `ReadStream`, `copyFile(Sync)`, `cp(Sync)`, `link(Sync)`, `symlink(Sync)` (a copy of a secret file is a read).
+  A string or template that never closes, in a home-folder file, is now a gap (INCOMPLETE), and comments inside
+  a template's `${...}` no longer throw the reader off.
+- **A read inside a string or comment is an example** (same tester): a quoted
+  `fs.readFileSync(path.join(os.homedir(), '.aws', 'credentials'))` plus an unrelated `fetch` came back RED. Such a
+  read is never a known secret read now; in a home-folder file it stays a medium note. A template's `${...}` is
+  still code. Four new kennel cases (111): the three probes, plus a computed `fs` read with no home folder that must
+  stay GREEN. The previous candidate fails exactly those three. Five review rounds went into these; the README's
+  limits now say plainly what still gets past a text reader (a full JavaScript parser would be needed).
 
 - **Wrapper long flags with a separate value** (found by an outside tester before release): `env --chdir /tmp`,
   `timeout --signal TERM 5`, `sudo --user nobody`, `stdbuf --output L` and `ionice --class idle` made the value look
