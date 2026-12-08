@@ -386,8 +386,13 @@ it does not.
   with `g['proc'+'ess']`, or a path passed in from elsewhere) and the read (fetched without naming `fs`, for example
   from a global or a module name built at run time); code crafted to fool the text reader's view of strings,
   templates or regex literals (telling a regex from a division needs a full JavaScript parser); or an aliased
-  copy or link call (`fs.cp`, `fs.link`, `fs.symlink` under another name). A read written inside a string or a
-  comment counts as an example, not a known read: at most a medium note in a home-folder file, never RED.
+  copy or link call (`fs.cp`, `fs.link`, `fs.symlink` under another name). A read built from pieces inside a string
+  or comment counts as an example, not a known read (a medium note in a home-folder file). Known false RED, kept
+  on purpose: a secret-file read spelled out in full on one line (`readFileSync(os.homedir()+'/.aws/credentials')`)
+  is RED in a repo with a network call, even inside a string, a block comment or a comment after code, because
+  the line rules read raw text. Telling
+  that example apart from text the file later runs (`eval`, `(0, eval)`, `Function`, a worker) can't be done
+  safely by reading text: an attempt opened more false GREENs than the false RED it closed.
 - `check_repo` Python 2: install-time Python that doesn't parse as Python 3 is read with line rules only; if
   nothing is found it is INCOMPLETE.
   A Python file with a name of more than 2000 dotted parts (or a bare list of over 2000 `1.` `2.` lines

@@ -781,6 +781,17 @@ class _FoldBudget(Exception):
     pass
 
 
+_JS_EOL = re.compile("[\n\r\u2028\u2029]")
+_JS_EOL_CHARS = frozenset("\n\r\u2028\u2029")
+
+
+def _js_line_end(s: str, i: int) -> int:
+    """Index of the next JavaScript line terminator at or after i, or len(s). \r, U+2028 and U+2029 end a line
+    (and so a // comment) just like \n: a reader that only knows \n can be shown code as a comment."""
+    m = _JS_EOL.search(s, i)
+    return m.start() if m else len(s)
+
+
 def _js_skip_quote(s: str, i: int) -> int:
     """Index just past the string starting at s[i] (' " or `, a template's ${...} with nested strings and
     templates included), or len(s) when it never closes. A ' or " string stops at a newline. Linear."""
@@ -790,8 +801,7 @@ def _js_skip_quote(s: str, i: int) -> int:
         c, m = s[i], modes[-1]
         if m == "$":                                 # code inside ${ }
             if s.startswith("//", i):
-                j = s.find("\n", i)
-                i = n if j < 0 else j
+                i = _js_line_end(s, i)
                 continue
             if s.startswith("/*", i):
                 j = s.find("*/", i + 2)
@@ -811,9 +821,9 @@ def _js_skip_quote(s: str, i: int) -> int:
             i += 1
             continue
         if c == "\\":
-            i += 2
+            i += 3 if s[i + 1:i + 3] == "\r\n" else 2   # a line continuation in a CRLF file is one escape
             continue
-        if c == m or (c == "\n" and m != "`"):
+        if c == m or (c in "\n\r" and m != "`"):   # a ' or " string can't cross a line break
             modes.pop()
             depth.pop()
             i += 1
@@ -840,8 +850,7 @@ def _js_strip(text: str) -> tuple[str, str, bool]:
     while i < n:
         c = text[i]
         if c == "/" and text.startswith("//", i):
-            j = text.find("\n", i)
-            j = n if j < 0 else j
+            j = _js_line_end(text, i)
             code[i:j] = bare[i:j] = " " * (j - i)
             i = j
             continue
@@ -855,8 +864,10 @@ def _js_strip(text: str) -> tuple[str, str, bool]:
             continue
         if c == "/" and i > no_regex_until and (prev in _JS_REGEX_BEFORE or word in _JS_REGEX_WORDS):
             j, cls = i + 1, False
-            while j < n and text[j] != "\n":
+            while j < n and text[j] not in _JS_EOL_CHARS:
                 if text[j] == "\\":
+                    if j + 1 < n and text[j + 1] in _JS_EOL_CHARS:
+                        break                        # a regex literal never crosses a line ending
                     j += 2
                     continue
                 if text[j] == "[":
@@ -889,8 +900,8 @@ def _js_strip(text: str) -> tuple[str, str, bool]:
                         continue
                     if depth:
                         if text.startswith("//", k):
-                            e = text.find("\n", k)
-                            k = j - 1 if e < 0 else min(e, j - 1)
+                            e = _js_line_end(text, k)
+                            k = min(e, j - 1)
                             continue
                         if text.startswith("/*", k):
                             e = text.find("*/", k + 2)

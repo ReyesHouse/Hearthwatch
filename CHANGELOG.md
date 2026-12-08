@@ -28,8 +28,12 @@ that must stay calm), and the 0.4.1 code fails 37 of the first 91. Thank you, re
   tricks: two review rounds found a new trick each time a list of tricks was tried. Also new read calls:
   `ReadStream`, `copyFile(Sync)`, `cp(Sync)`, `link(Sync)`, `symlink(Sync)` (a copy of a secret file is a read).
   A string or template that never closes, in a home-folder file, is now a gap (INCOMPLETE), and comments inside
-  a template's `${...}` no longer throw the reader off.
-- **A read inside a string or comment is an example** (same tester): a quoted
+  a template's `${...}` no longer throw the reader off. A `//` comment now ends at every JavaScript line ending
+  (`\r`, U+2028, U+2029 too): ending it only at `\n` let a carriage return hide real code as a comment.
+  Known false RED, kept on purpose: a secret-file read spelled out in full inside a string or comment, in a repo
+  with a network call, stays RED (an outside tester found it; making it an "example" turned real `eval`-run reads YELLOW or
+  GREEN, so the safe mistake stays).
+- **A read built from pieces inside a string or comment is an example** (same tester): a quoted
   `fs.readFileSync(path.join(os.homedir(), '.aws', 'credentials'))` plus an unrelated `fetch` came back RED. Such a
   read is never a known secret read now; in a home-folder file it stays a medium note. A template's `${...}` is
   still code. Four new kennel cases (111): the three probes, plus a computed `fs` read with no home folder that must
