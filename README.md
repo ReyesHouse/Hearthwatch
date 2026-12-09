@@ -357,7 +357,7 @@ network call appears somewhere else later, the entry still covers it, so review 
 
 Before release an outside model reviewed this code eight times, each round hunting for any way a check could report
 GREEN, NO or complete while wrong. Each round's findings were fixed and tested, and since 0.4.0 every trick that
-fooled it is a kennel case (107 in 0.5.0). Rounds keep finding
+fooled it is a kennel case (111 in 0.5.0). Rounds keep finding
 ever rarer corners (an unusual `node` option, a key glued to an accented letter in a file name), so more will exist.
 When a check cannot be sure, it is built to say UNKNOWN or INCOMPLETE rather than guess; please report any case where
 it does not.

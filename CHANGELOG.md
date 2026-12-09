@@ -3,7 +3,7 @@
 ## 0.5.0 (2026-12-07)
 
 An outside reviewer ran 13 inert probes against 0.4.1: 11 came back GREEN and 2 YELLOW. Then it reviewed the fixes
-five more times and found more ways around them (and two false REDs the fixes caused), until it approved. Every trick is a kennel case now (107 in all, plus honest look-alikes
+five more times and found more ways around them (and two false REDs the fixes caused), until it approved. Every trick is a kennel case now (111 in all, plus honest look-alikes
 that must stay calm), and the 0.4.1 code fails 37 of the first 91. Thank you, reviewer.
 
 - **A secret path built in pieces in JavaScript** (found by an outside tester before release): `~/.aws/credentials`
