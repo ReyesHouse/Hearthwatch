@@ -1,0 +1,17 @@
+# Dual-use disclosure
+
+Hearthwatch is a defensive tool: it checks code for supply-chain tricks before you install it. To prove it catches
+those tricks, this repository contains text that LOOKS like malware. None of it runs.
+
+Where the look-alikes live:
+- tests/kennel.json: every trick that ever fooled Hearthwatch, as inert text samples (fake secret-file reads, fake
+  download-and-run lines, hidden instructions for AI agents). The kennel feeds them to the checker as files to READ.
+- tests/test_*.py: the unit tests build the same kind of inert samples in temporary folders and check the verdict.
+- hearthwatch/check_repo.py: the detection rules name secret paths, network calls and execution functions so they
+  can be matched.
+
+What the package does: it reads files and reports GREEN, YELLOW, RED or INCOMPLETE. It never executes, imports or
+installs the code it checks. Network use: check_repo clones only an https link you give it; scan sends installed
+package names and versions to the public OSV vulnerability database (api.osv.dev) to look them up; keys stays local.
+
+Scanners that flag strings in this repository are seeing test samples. Questions: see SECURITY.md.

@@ -337,7 +337,7 @@ class TestCleanEnvOnWindows(unittest.TestCase):
 
 
 class TestNoCurrentFolderCode(unittest.TestCase):
-    """Neon review 0.2.0: nothing from the folder you stand in (the untrusted repo) may ever run."""
+    """Outside review of 0.2.0: nothing from the folder you stand in (the untrusted repo) may ever run."""
 
     def test_windows_env_branch_drops_tokens_and_askpass(self):
         from unittest import mock

@@ -2248,7 +2248,7 @@ GIT_REASONS = [
 
 def git_reason(stderr: bytes, code: int) -> str:
     """Our own words for why git failed. The raw stderr is never printed: a remote can put text in it, and
-    agents read this output (Neon review, Dec 6 2026)."""
+    agents read this output (outside review, Dec 6 2026)."""
     low = stderr.decode("utf-8", "replace").lower()
     for needle, words in GIT_REASONS:
         if needle in low:
@@ -2293,7 +2293,7 @@ def verdict(findings: list) -> str:
 
 def _safe_path_dirs() -> list[str]:
     """PATH entries minus empty ones, "." and the current folder. On Windows, starting "git" by bare name
-    searches the CURRENT folder first, so a planted git.exe in the repo being checked would run (Neon review)."""
+    searches the CURRENT folder first, so a planted git.exe in the repo being checked would run (outside review)."""
     here = os.path.normcase(os.path.realpath(os.getcwd()))
     fixed = ["/usr/bin", "/bin", "/usr/local/bin"] if os.name == "posix" else []
     out = []
