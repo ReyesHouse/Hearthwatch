@@ -91,7 +91,7 @@ otherwise run before the check does.
 which one broke. The wheel is a zip file Python can run from; nothing is installed:
 
 ```sh
-# 1. fetch the latest wheel (to pin a version: .../pypi/hearthwatch/0.4.1/json)
+# 1. fetch the latest wheel (to pin a version: .../pypi/hearthwatch/0.5.0/json)
 curl -fsSL -o hearthwatch.whl "$(curl -fsSL https://pypi.org/pypi/hearthwatch/json \
   | python3 -c 'import json,sys; print([f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"].endswith(".whl")][0])')"
 # 2. verify it against the sha256 PyPI publishes for that file (the "digests" field in the same JSON)
@@ -307,16 +307,16 @@ To check the wheel PyPI serves **before** you install it:
 
 ```sh
 # 1. the release's evidence, and the wheel PyPI serves for that version
-curl -fsSLO https://github.com/ReyesHouse/Hearthwatch/releases/download/v0.4.1/dist-evidence.json
-python3 -m pip download --no-deps --only-binary=:all: hearthwatch==0.4.1 -d hw-files   # wheel only: never builds a source archive
+curl -fsSLO https://github.com/ReyesHouse/Hearthwatch/releases/download/v0.5.0/dist-evidence.json
+python3 -m pip download --no-deps --only-binary=:all: hearthwatch==0.5.0 -d hw-files   # wheel only: never builds a source archive
 # 2. its sha256 must equal the wheel's entry under "files_sha256" in dist-evidence.json
 sha256sum hw-files/*.whl                     # macOS: shasum -a 256 hw-files/*.whl
 # 3. install that exact checked file
-python3 -m pip install --no-deps hw-files/hearthwatch-0.4.1-py3-none-any.whl
+python3 -m pip install --no-deps hw-files/hearthwatch-0.5.0-py3-none-any.whl
 ```
 
 On Windows use `curl.exe` (in PowerShell plain `curl` is a different command), `py -3` instead of `python3`,
-and `certutil -hashfile hw-files\hearthwatch-0.4.1-py3-none-any.whl SHA256` to get the hash.
+and `certutil -hashfile hw-files\hearthwatch-0.5.0-py3-none-any.whl SHA256` to get the hash.
 
 Also in the file: `"verdict": "PASS"`, `"commit"` (it must be the commit the tag points to), `"kennel_passed"`
 equal to `"kennel_cases"`, and every case's result. `files_sha256` lists the wheel and the source archive; pip
