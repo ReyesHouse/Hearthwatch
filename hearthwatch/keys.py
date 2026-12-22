@@ -245,8 +245,8 @@ def main() -> int:
         if not os.path.isdir(os.path.join(r, ".git")):
             errors.append(f"{r}: no git")
             continue
-        errors += history_gaps(r)
         try:
+            errors += history_gaps(r)      # inside the try: a crash here is INCOMPLETE, never a crash (Daybreak #7)
             for f in scan_text_lines(history_lines(r), live):
                 key = (f["repo"], f["file"], f["type"], f["fp"])
                 found.setdefault(key, f)          # keep the newest commit (git log is newest first)

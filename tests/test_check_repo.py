@@ -121,6 +121,16 @@ class TestTricks(unittest.TestCase):
             self.assertTrue(any("symlink" in s for s in res["skipped"]))
 
 
+class TestFindingCap(unittest.TestCase):
+    def test_cap_holds_even_inside_one_file(self):  # Daybreak #9, Dec 22 2026: overshoot by one whole file
+        old = cr.MAX_FINDINGS
+        cr.MAX_FINDINGS = 3
+        self.addCleanup(setattr, cr, "MAX_FINDINGS", old)
+        src = "".join(f"x{i} = eval(atob('aGk='))\n" for i in range(40)).encode()
+        res = cr.scan(iter([("a.js", src, None)]))
+        self.assertLessEqual(len(res["findings"]), 3)
+        self.assertTrue(any("stopped after" in s for s in res["skipped"]))
+
 @unittest.skipUnless(os.name == "nt", "NTFS junctions are Windows-only")
 class TestWindowsJunctions(unittest.TestCase):
     """Daybreak finding #8 (Dec 22 2026): a junction inside (or as) the folder must never lead the walk outside it."""

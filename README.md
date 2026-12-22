@@ -96,7 +96,8 @@ curl -fsSL -o hearthwatch.whl "$(curl -fsSL https://pypi.org/pypi/hearthwatch/js
   | python3 -c 'import json,sys; print([f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"].endswith(".whl")][0])')"
 # 2. verify it against the sha256 PyPI publishes for that file (the "digests" field in the same JSON)
 sha256sum hearthwatch.whl
-# 3. run it, from outside the folder you are checking
+# 3. run it from a folder that holds only the wheel, outside the folder you are checking
+#    (-I cannot be used here because it would drop PYTHONPATH; with -m Python also reads the current folder)
 PYTHONPATH="$PWD/hearthwatch.whl" python3 -m hearthwatch.check_repo https://github.com/sindresorhus/is
 ```
 
@@ -151,7 +152,7 @@ then run it:
 #           macOS    ~/Library/Application Support/Hearthwatch/config.json
 #           Linux    ~/.config/hearthwatch/config.json   (or set HEARTHWATCH_CONFIG to any file)
 # {"keys": {"repos": ["C:/code/myapp"], "live_secret_files": ["C:/code/myapp/.env"]}}
-py -3 -m hearthwatch.keys           # Windows (python3 -m hearthwatch.keys elsewhere), from the Hearthwatch folder
+py -3 -m hearthwatch.keys           # Windows (python3 -I -m hearthwatch.keys elsewhere), from the Hearthwatch folder
 ```
 
 Its reports stay in your own user folder. Leave the allowlist and report locations out of your settings unless
@@ -178,7 +179,7 @@ stops the tool with an error (it never runs half-configured).
 
 ```sh
 cd /opt/hearthwatch
-sudo -u hearthwatch-scan python3 -m hearthwatch.check_repo https://github.com/someone/some-tool
+sudo -u hearthwatch-scan python3 -I -m hearthwatch.check_repo https://github.com/someone/some-tool
 ```
 
 It **never runs the repo**. A link is cloned with no checkout (depth 1, hooks off, no submodules, no LFS, no
@@ -223,8 +224,8 @@ bound to the file's sha256, so if the file changes, the finding counts again.
 ## 2. `scan`: the package watch
 
 ```sh
-sudo -u hearthwatch-scan python3 -m hearthwatch.scan scan      # inventory + OSV lookup
-sudo -u hearthwatch-scan python3 -m hearthwatch.scan hit somepackage 1.2.3   # were we hit?
+sudo -u hearthwatch-scan python3 -I -m hearthwatch.scan scan      # inventory + OSV lookup
+sudo -u hearthwatch-scan python3 -I -m hearthwatch.scan hit somepackage 1.2.3   # were we hit?
 ```
 
 1. **Inventory of what actually runs.** It asks systemd which services are running, follows them to their
@@ -250,7 +251,7 @@ with a systemd timer:
 Type=oneshot
 User=hearthwatch-scan
 WorkingDirectory=/opt/hearthwatch
-ExecStart=/usr/bin/python3 -m hearthwatch.scan scan
+ExecStart=/usr/bin/python3 -I -m hearthwatch.scan scan
 StateDirectory=hearthwatch-scan
 StateDirectoryMode=0700
 ProtectSystem=strict
@@ -267,7 +268,7 @@ WantedBy=timers.target
 ## 3. `keys`: the leaked-key search
 
 ```sh
-sudo -u hearthwatch-keys python3 -m hearthwatch.keys   # a dedicated user with READ access to the repos (not root)
+sudo -u hearthwatch-keys python3 -I -m hearthwatch.keys   # a dedicated user with READ access to the repos (not root)
 ```
 
 Reads the locally reachable history of the repos in `keys.repos` for key-shaped strings, and fingerprints the keys in your
@@ -308,11 +309,11 @@ To check the wheel PyPI serves **before** you install it:
 ```sh
 # 1. the release's evidence, and the wheel PyPI serves for that version
 curl -fsSLO https://github.com/ReyesHouse/Hearthwatch/releases/download/v0.5.0/dist-evidence.json
-python3 -m pip download --no-deps --only-binary=:all: hearthwatch==0.5.0 -d hw-files   # wheel only: never builds a source archive
+python3 -I -m pip download --no-deps --only-binary=:all: hearthwatch==0.5.0 -d hw-files   # wheel only: never builds a source archive
 # 2. its sha256 must equal the wheel's entry under "files_sha256" in dist-evidence.json
 sha256sum hw-files/*.whl                     # macOS: shasum -a 256 hw-files/*.whl
 # 3. install that exact checked file
-python3 -m pip install --no-deps hw-files/hearthwatch-0.5.0-py3-none-any.whl
+python3 -I -m pip install --no-deps hw-files/hearthwatch-0.5.0-py3-none-any.whl
 ```
 
 On Windows use `curl.exe` (in PowerShell plain `curl` is a different command), `py -3` instead of `python3`,

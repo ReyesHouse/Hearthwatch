@@ -126,7 +126,9 @@ def _node_without_lockfile(start: str) -> str:
             return "gap"                                   # installed packages, no lockfile to read versions from
         pj = posixpath.join(d, "package.json")
         try:
-            with open(pj, encoding="utf-8") as fh:
+            if EXCLUDE.search(d):
+                break                                      # never read inside a folder the user excluded
+            with _open_regular(pj) as fh:
                 data = json.load(fh)
             deps = {**(data.get("dependencies") or {}), **(data.get("optionalDependencies") or {})}
             if deps:
@@ -252,9 +254,22 @@ READ_GAPS: list[str] = []
 READ_GAPS_PRE: list[str] = []  # folders found unreadable while LOOKING for package folders      # package metadata that could not be read this run (makes the inventory incomplete)
 
 
+def _open_regular(path: str, errors: str = "strict"):
+    """Open a text file only if it is a regular file: never wait on a FIFO or device, never follow a final link
+    where the OS allows it (Daybreak #6, Dec 22 2026). Raises OSError otherwise."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        return os.fdopen(fd, encoding="utf-8", errors=errors)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _meta(path: str) -> tuple[str, str] | None:
     name = ver = None
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    with _open_regular(path, errors="replace") as fh:
         for line in fh:
             if line.startswith("Name:") and name is None:
                 name = line[5:].strip()
@@ -318,7 +333,7 @@ def read_node_root(root: str) -> tuple[list[tuple[str, str]], str]:
             break
     else:
         return [], ""
-    data = _load_json_file(open(f, encoding="utf-8"))
+    data = _load_json_file(_open_regular(f))
     out = []
     pk = data.get("packages")
     if isinstance(pk, dict):                                   # lockfile v2 / v3
@@ -405,6 +420,8 @@ def build_inventory(roots: dict, now: float) -> dict:
             found += hits
             READ_GAPS_PRE.extend(gaps)                 # a folder we could not open on the way = can't say NO
         for d in found:
+            if EXCLUDE.search(d) or EXCLUDE.search(os.path.realpath(d)):
+                continue                               # excluded in settings: never read (Daybreak #3)
             jobs.append(("PyPI", d, (lambda d=d: read_python_dir(d))))
             may_be_empty.add(d)
     def _can_list(d):

@@ -2701,6 +2701,9 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
         if len(findings) > MAX_FINDINGS:
             skipped.append(f"stopped after {MAX_FINDINGS} findings: the rest was not checked")
             gaps += 1
+            # one file can overshoot the cap by itself (Daybreak #9, Dec 22 2026): keep the most severe
+            findings.sort(key=lambda f: -SEV.index(f["sev"]) if f.get("sev") in SEV else 0)
+            del findings[MAX_FINDINGS:]
             break
     extra, cut = cross_file(findings, marks)
     findings = findings + extra

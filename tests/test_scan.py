@@ -43,6 +43,19 @@ class Fixture(unittest.TestCase):
         self.tmp.cleanup()
 
 
+class TestReadmeExamples(unittest.TestCase):
+    def test_installed_commands_run_isolated(self):  # Daybreak #1, Dec 22 2026: no files from the current folder
+        import re
+        readme = Path(__file__).resolve().parent.parent / "README.md"
+        bad = []
+        for n, line in enumerate(readme.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("#", 1)[0]
+            if re.search(r"\bpython3?\s+(-[A-Za-z]+\s+)*-m\s", code) and not re.search(r"\bpython3?\s+(-[A-Za-z]+\s+)*-I\b", code):
+                if "PYTHONPATH=" in code:      # -I would drop PYTHONPATH: this form is explained in the README
+                    continue
+                bad.append(f"{n}: {line.strip()}")
+        self.assertEqual(bad, [])
+
 class TestInventory(Fixture):
     def test_reads_python_node_and_ubuntu_as_text(self):
         inv = scan.build_inventory(self.roots, NOW)
@@ -56,6 +69,30 @@ class TestInventory(Fixture):
         self.assertTrue(inv["complete"])
         self.assertEqual(inv["machine"], "server")
 
+    def test_excluded_system_python_dir_is_never_read(self):  # Daybreak #3, Dec 22 2026
+        import re
+        dist = self.d / "sysdist"
+        write(dist / "hidden-2.0.dist-info" / "METADATA", "Name: hidden\nVersion: 2.0\n")
+        old = scan.SYSTEM_PY_DIRS
+        scan.SYSTEM_PY_DIRS = [str(dist)]
+        scan.EXCLUDE = re.compile(re.escape(str(dist)))
+        self.addCleanup(setattr, scan, "SYSTEM_PY_DIRS", old)
+        self.addCleanup(setattr, scan, "EXCLUDE", scan.config.NEVER)
+        inv = scan.build_inventory(dict(self.roots, system_python=True), NOW)
+        self.assertNotIn("hidden", inv["packages"].get("PyPI", {}))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs FIFOs")
+    def test_fifo_metadata_never_hangs(self):  # Daybreak #6, Dec 22 2026
+        import threading
+        site = self.d / "venv" / "lib" / "python3.14" / "site-packages"
+        (site / "pipe-1.0.dist-info").mkdir()
+        os.mkfifo(site / "pipe-1.0.dist-info" / "METADATA")
+        res = {}
+        t = threading.Thread(target=lambda: res.setdefault("inv", scan.build_inventory(self.roots, NOW)), daemon=True)
+        t.start()
+        t.join(10)
+        self.assertFalse(t.is_alive(), "inventory hung on a FIFO")
+        self.assertFalse(res["inv"]["complete"])            # the unreadable entry is a gap, never a quiet NO
     def test_scanned_code_never_runs(self):  # a bad .pth must not execute
         scan.build_inventory(self.roots, NOW)
         self.assertFalse(any(self.d.rglob("PWNED")) or os.path.exists("PWNED"))

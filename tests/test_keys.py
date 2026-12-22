@@ -153,6 +153,24 @@ class TestHistoryCompleteness(unittest.TestCase):
         self.assertTrue(any(x["file"] == "(a file name)" for x in got), got)
 
 
+class TestHistoryGapCrash(unittest.TestCase):
+    def test_a_crashing_history_check_is_incomplete_not_a_crash(self):  # Daybreak #7 corner, Dec 22 2026
+        import tempfile
+        from unittest import mock
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "repo", ".git"))
+        out = os.path.join(d, "out")
+        with mock.patch.object(keys, "REPOS", [os.path.join(d, "repo")]), \
+             mock.patch.object(keys, "OUT", out), \
+             mock.patch.object(keys, "live_fingerprints", return_value=({}, [])), \
+             mock.patch.object(keys, "allowed", return_value={}), \
+             mock.patch.object(keys, "history_lines", return_value=iter([])), \
+             mock.patch.object(keys, "history_gaps", side_effect=RuntimeError("git broke")):
+            rc = keys.main()
+        self.assertEqual(rc, 4)
+        with open(os.path.join(out, "summary.json"), encoding="utf-8") as fh:
+            self.assertFalse(json.load(fh)["complete"])
+
 class TestEmptyFileNames(unittest.TestCase):
     def test_key_in_the_name_of_an_empty_new_file_is_found(self):
         import subprocess
