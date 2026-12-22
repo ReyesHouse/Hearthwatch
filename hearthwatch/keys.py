@@ -236,6 +236,10 @@ def _write(path: str, data: dict, mode: int) -> None:
 
 def main() -> int:
     t0 = time.time()
+    try:                                  # an old "complete" must never outlive a run that fails later (Codex review)
+        os.unlink(os.path.join(OUT, "summary.json"))
+    except FileNotFoundError:
+        pass
     live, live_errors = live_fingerprints()
     if not REPOS:
         live_errors = live_errors + ["no repos configured: nothing was searched"]

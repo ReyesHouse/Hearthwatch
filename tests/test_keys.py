@@ -171,6 +171,20 @@ class TestHistoryGapCrash(unittest.TestCase):
         with open(os.path.join(out, "summary.json"), encoding="utf-8") as fh:
             self.assertFalse(json.load(fh)["complete"])
 
+    def test_old_summary_is_removed_before_the_run(self):  # Codex round 1: a crash later must not leave "complete"
+        import tempfile
+        from unittest import mock
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "out")
+        os.makedirs(out)
+        with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as fh:
+            json.dump({"complete": True}, fh)
+        with mock.patch.object(keys, "OUT", out), mock.patch.object(keys, "REPOS", []), \
+             mock.patch.object(keys, "live_fingerprints", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                keys.main()
+        self.assertFalse(os.path.exists(os.path.join(out, "summary.json")))
+
 class TestEmptyFileNames(unittest.TestCase):
     def test_key_in_the_name_of_an_empty_new_file_is_found(self):
         import subprocess

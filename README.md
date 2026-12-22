@@ -31,7 +31,7 @@ it installs. See **Use it from your coding AI** below.
 **1. Install**
 
 ```sh
-pip install hearthwatch          # Windows: py -3 -m pip install hearthwatch
+pip install hearthwatch          # Windows: py -3 -I -m pip install hearthwatch (not --user: -I ignores user installs)
 hearthwatch-check --version      # should print: hearthwatch 0.5.0 (or newer)
 ```
 
@@ -93,7 +93,7 @@ which one broke. The wheel is a zip file Python can run from; nothing is install
 ```sh
 # 1. fetch the latest wheel (to pin a version: .../pypi/hearthwatch/0.5.0/json)
 curl -fsSL -o hearthwatch.whl "$(curl -fsSL https://pypi.org/pypi/hearthwatch/json \
-  | python3 -c 'import json,sys; print([f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"].endswith(".whl")][0])')"
+  | python3 -I -c 'import json,sys; print([f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"].endswith(".whl")][0])')"
 # 2. verify it against the sha256 PyPI publishes for that file (the "digests" field in the same JSON)
 sha256sum hearthwatch.whl
 # 3. run it from a folder that holds only the wheel, outside the folder you are checking
@@ -152,7 +152,7 @@ then run it:
 #           macOS    ~/Library/Application Support/Hearthwatch/config.json
 #           Linux    ~/.config/hearthwatch/config.json   (or set HEARTHWATCH_CONFIG to any file)
 # {"keys": {"repos": ["C:/code/myapp"], "live_secret_files": ["C:/code/myapp/.env"]}}
-py -3 -m hearthwatch.keys           # Windows (python3 -I -m hearthwatch.keys elsewhere), from the Hearthwatch folder
+py -3 -I -m hearthwatch.keys        # Windows (python3 -I -m hearthwatch.keys elsewhere); needs the pip install, not --user
 ```
 
 Its reports stay in your own user folder. Leave the allowlist and report locations out of your settings unless

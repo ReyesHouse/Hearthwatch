@@ -130,6 +130,19 @@ class TestFindingCap(unittest.TestCase):
         res = cr.scan(iter([("a.js", src, None)]))
         self.assertLessEqual(len(res["findings"]), 3)
         self.assertTrue(any("stopped after" in s for s in res["skipped"]))
+        self.assertEqual(res["verdict"], "RED")                       # the cut never hides the verdict
+
+    def test_cap_keeps_findings_that_are_not_allowed(self):  # Codex round 1: trimming before the allowlist
+        old = cr.MAX_FINDINGS
+        cr.MAX_FINDINGS = 1
+        self.addCleanup(setattr, cr, "MAX_FINDINGS", old)
+        import hashlib
+        a = b"x = eval(atob('aGk='))\n"
+        allow = [{"file": "a.js", "rule": f["rule"], "sha256": hashlib.sha256(a).hexdigest(), "review": "2099-01-01"}
+                 for f in cr.scan(iter([("a.js", a, None)]), allow=[])["findings"]]
+        res = cr.scan(iter([("a.js", a, None), ("b.js", a, None)]), allow=allow, today="2030-01-01")
+        self.assertEqual(len(res["findings"]), 1)
+        self.assertFalse(res["findings"][0].get("allowed"))
 
 @unittest.skipUnless(os.name == "nt", "NTFS junctions are Windows-only")
 class TestWindowsJunctions(unittest.TestCase):
@@ -152,6 +165,26 @@ class TestWindowsJunctions(unittest.TestCase):
             read = [rel for rel, blob, why in got if blob is not None]
             self.assertNotIn("inner/secret.py", read)
             self.assertTrue(any(rel == "inner" and why and "not followed" in why for rel, blob, why in got))
+
+    def test_a_file_reached_through_a_junction_is_outside(self):  # Codex round 1: containment, not just identity
+        with tempfile.TemporaryDirectory() as d:
+            outside = os.path.join(d, "outside")
+            root = os.path.join(d, "repo")
+            os.makedirs(outside)
+            os.makedirs(root)
+            Path(outside, "s.py").write_text("x\n", encoding="utf-8")
+            Path(root, "a.py").write_text("x\n", encoding="utf-8")
+            self._junction(os.path.join(root, "j"), outside)
+            fd = os.open(os.path.join(root, "j", "s.py"), os.O_RDONLY)
+            try:
+                self.assertFalse(cr._inside_root(fd, root))
+            finally:
+                os.close(fd)
+            fd = os.open(os.path.join(root, "a.py"), os.O_RDONLY)
+            try:
+                self.assertTrue(cr._inside_root(fd, root))
+            finally:
+                os.close(fd)
 
     def test_folder_that_is_a_junction_is_refused(self):
         with tempfile.TemporaryDirectory() as d:

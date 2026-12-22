@@ -314,6 +314,21 @@ def read_python_dir(site: str) -> list[tuple[str, str]]:
     return out
 
 
+def _inherits_system(venv: str) -> bool:
+    """pyvenv.cfg include-system-site-packages = true: the venv also imports the system Python's packages, so those
+    must be read too (Daybreak #2, Dec 22 2026). Unreadable cfg = a gap, and the system folders are read anyway."""
+    cfg = os.path.join(venv, "pyvenv.cfg")
+    try:
+        with _open_regular(cfg, errors="replace") as fh:
+            text = fh.read(65536)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        READ_GAPS_PRE.append(cfg + " (could not read)")
+        return True
+    return bool(re.search(r"(?im)^\s*include-system-site-packages\s*=\s*true\s*$", text))
+
+
 def read_python_env(venv: str) -> list[tuple[str, str]]:
     out = []
     sites, gaps = _glob_noting(venv.rstrip("/") + "/lib/python*/site-packages")
@@ -353,7 +368,9 @@ def read_node_root(root: str) -> tuple[list[tuple[str, str]], str]:
 
 def read_dpkg(path: Path | None = None) -> list[tuple[str, str]]:
     out = []
-    for para in (path or DPKG_STATUS).read_text(encoding="utf-8", errors="replace").split("\n\n"):
+    with _open_regular(str(path or DPKG_STATUS), errors="replace") as fh:     # never wait on a FIFO (Codex review)
+        text = fh.read()
+    for para in text.split("\n\n"):
         f = dict(re.findall(r"^(Package|Version|Status): (.*)$", para, re.M))
         if f.get("Package") and f.get("Version") and "install ok installed" in f.get("Status", ""):
             out.append((f["Package"], f["Version"]))
@@ -413,7 +430,7 @@ def build_inventory(roots: dict, now: float) -> dict:
     jobs = [("PyPI", v, (lambda v=v: read_python_env(v))) for v in roots["python_envs"]]
     may_be_empty = set()
     READ_GAPS_PRE.clear()
-    if roots["system_python"]:
+    if roots["system_python"] or any(_inherits_system(v) for v in roots["python_envs"]):
         found = []
         for pat in SYSTEM_PY_DIRS:
             hits, gaps = _glob_noting(pat)

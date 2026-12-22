@@ -2495,6 +2495,37 @@ def _is_link(path: str) -> bool:
     return False
 
 
+def _final_path(fd: int):
+    """Windows: the real path the OS opened for this file descriptor (junctions and links resolved), or None."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetFinalPathNameByHandleW(wintypes.HANDLE(msvcrt.get_osfhandle(fd)), buf, 32768, 0)
+    if n == 0 or n >= 32768:
+        return None
+    p = buf.value
+    if p.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + p[8:]
+    return p[4:] if p.startswith("\\\\?\\") else p
+
+
+def _inside_root(fd: int, root: str) -> bool:
+    """True when the opened file really lives inside root. Windows has no openat/O_NOFOLLOW, so a folder on the way
+    could be swapped for a junction after it was checked: this proves containment after the open (Codex review,
+    Dec 22 2026). Elsewhere the dir_fd walk already guarantees it."""
+    if os.name != "nt":
+        return True
+    try:
+        fp = _final_path(fd)
+    except (OSError, AttributeError, ValueError):
+        return False
+    if not fp:
+        return False
+    base = os.path.normcase(os.path.realpath(root)).rstrip("\\") + "\\"
+    return os.path.normcase(fp).startswith(base)
+
+
 def files_from_folder(root: str):
     if _is_link(root):
         raise RuntimeError("the folder itself is a symlink")
@@ -2591,7 +2622,10 @@ def _files_from_folder_paths(root: str):
                 except OSError:
                     lst = None
                 if lst is None or (lst.st_ino, lst.st_dev) != (st.st_ino, st.st_dev):   # swapped after the check
-                    yield rel, None, "symlink (not followed)"
+                    yield rel, None, "skipped: changed while reading (not read)"      # a gap, never "just a link"
+                    continue
+                if not _inside_root(fd, root):
+                    yield rel, None, "skipped: resolves outside the folder (not read)"
                     continue
                 if not stat.S_ISREG(st.st_mode):
                     yield rel, None, "skipped: not a regular file"
@@ -2701,9 +2735,6 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
         if len(findings) > MAX_FINDINGS:
             skipped.append(f"stopped after {MAX_FINDINGS} findings: the rest was not checked")
             gaps += 1
-            # one file can overshoot the cap by itself (Daybreak #9, Dec 22 2026): keep the most severe
-            findings.sort(key=lambda f: -SEV.index(f["sev"]) if f.get("sev") in SEV else 0)
-            del findings[MAX_FINDINGS:]
             break
     extra, cut = cross_file(findings, marks)
     findings = findings + extra
@@ -2757,6 +2788,13 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
         skipped.append(note)
         gaps += 1
     findings = apply_allow(findings, hashes, allow if allow is not None else load_allow(), today or date.today().isoformat())
+    if len(findings) > MAX_FINDINGS:     # the cap holds for the WHOLE answer (Daybreak #9 + Codex review, Dec 22 2026):
+        # after the cross-file and install checks and the allowlist; the ones not allowed and most severe are kept
+        findings.sort(key=lambda f: (bool(f.get("allowed")), -SEV.index(f["sev"]) if f.get("sev") in SEV else 0))
+        del findings[MAX_FINDINGS:]
+        if not any(s.startswith("stopped after") for s in skipped if isinstance(s, str)):
+            skipped.append(f"stopped after {MAX_FINDINGS} findings: the rest was not checked")
+        gaps += 1
     v = verdict(findings)
     if v != "RED" and (read == 0 or gaps):          # an unread file is never GREEN
         v = "INCOMPLETE"

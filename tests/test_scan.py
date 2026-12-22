@@ -50,7 +50,8 @@ class TestReadmeExamples(unittest.TestCase):
         bad = []
         for n, line in enumerate(readme.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("#", 1)[0]
-            if re.search(r"\bpython3?\s+(-[A-Za-z]+\s+)*-m\s", code) and not re.search(r"\bpython3?\s+(-[A-Za-z]+\s+)*-I\b", code):
+            runs = re.search(r"\b(python3?|py\s+-3)\s+(-[A-Za-z]+\s+)*-[mc]\s", code)   # -m and -c (Codex round 1)
+            if runs and not re.search(r"\b(python3?|py\s+-3)\s+(-[A-Za-z]+\s+)*-I\b", code):
                 if "PYTHONPATH=" in code:      # -I would drop PYTHONPATH: this form is explained in the README
                     continue
                 bad.append(f"{n}: {line.strip()}")
@@ -93,6 +94,16 @@ class TestInventory(Fixture):
         t.join(10)
         self.assertFalse(t.is_alive(), "inventory hung on a FIFO")
         self.assertFalse(res["inv"]["complete"])            # the unreadable entry is a gap, never a quiet NO
+    def test_venv_that_inherits_system_packages_reads_them(self):  # Daybreak #2 (applies to released code too)
+        dist = self.d / "sysdist2"
+        write(dist / "basepkg-3.1.dist-info" / "METADATA", "Name: basepkg\nVersion: 3.1\n")
+        write(self.d / "venv" / "pyvenv.cfg", "home = /usr/bin\ninclude-system-site-packages = true\n")
+        old = scan.SYSTEM_PY_DIRS
+        scan.SYSTEM_PY_DIRS = [str(dist)]
+        self.addCleanup(setattr, scan, "SYSTEM_PY_DIRS", old)
+        inv = scan.build_inventory(self.roots, NOW)                     # system_python is False in the roots
+        self.assertIn("3.1", inv["packages"]["PyPI"].get("basepkg", []))
+
     def test_scanned_code_never_runs(self):  # a bad .pth must not execute
         scan.build_inventory(self.roots, NOW)
         self.assertFalse(any(self.d.rglob("PWNED")) or os.path.exists("PWNED"))
