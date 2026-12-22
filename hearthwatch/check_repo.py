@@ -2477,8 +2477,26 @@ def _cat_batch(gitdir: str, env: dict, lim, shas: list) -> dict:
     return contents
 
 
+def _is_link(path: str) -> bool:
+    """True for symlinks AND Windows reparse points (NTFS junctions, mount points, app links): never followed.
+    os.path.islink misses junctions on Windows (Daybreak finding #8, Dec 22 2026)."""
+    if os.path.islink(path):
+        return True
+    if hasattr(os.path, "isjunction") and os.path.isjunction(path):
+        return True
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+        if getattr(st, "st_reparse_tag", 0):
+            return True
+        return bool(getattr(st, "st_file_attributes", 0) & 0x400)   # FILE_ATTRIBUTE_REPARSE_POINT
+    return False
+
+
 def files_from_folder(root: str):
-    if os.path.islink(root):
+    if _is_link(root):
         raise RuntimeError("the folder itself is a symlink")
     if hasattr(os, "fwalk") and os.open in os.supports_dir_fd:
         yield from _files_from_folder_fd(root)
@@ -2551,20 +2569,30 @@ def _files_from_folder_paths(root: str):
         visited.add(os.path.normpath(dp))
         dns[:] = [d for d in dns if d not in SKIP_DIRS]
         for d in list(dns):
-            if os.path.islink(os.path.join(dp, d)):
+            if _is_link(os.path.join(dp, d)):
                 yield os.path.relpath(os.path.join(dp, d), root).replace(os.sep, "/"), None, "symlink (not followed)"
                 dns.remove(d)
         expected.update(os.path.normpath(os.path.join(dp, d)) for d in dns)
         for fn in fns:
             full = os.path.join(dp, fn)
             rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if _is_link(full):              # Windows has no O_NOFOLLOW: refuse links and reparse points before opening
+                yield rel, None, "symlink (not followed)"
+                continue
             try:
                 fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
             except OSError:
-                yield rel, None, "symlink (not followed)" if os.path.islink(full) else "skipped: cannot open"
+                yield rel, None, "symlink (not followed)" if _is_link(full) else "skipped: cannot open"
                 continue
             try:
                 st = os.fstat(fd)
+                try:
+                    lst = os.lstat(full)
+                except OSError:
+                    lst = None
+                if lst is None or (lst.st_ino, lst.st_dev) != (st.st_ino, st.st_dev):   # swapped after the check
+                    yield rel, None, "symlink (not followed)"
+                    continue
                 if not stat.S_ISREG(st.st_mode):
                     yield rel, None, "skipped: not a regular file"
                     continue

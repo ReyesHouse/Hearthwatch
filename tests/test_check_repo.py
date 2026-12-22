@@ -121,6 +121,39 @@ class TestTricks(unittest.TestCase):
             self.assertTrue(any("symlink" in s for s in res["skipped"]))
 
 
+@unittest.skipUnless(os.name == "nt", "NTFS junctions are Windows-only")
+class TestWindowsJunctions(unittest.TestCase):
+    """Daybreak finding #8 (Dec 22 2026): a junction inside (or as) the folder must never lead the walk outside it."""
+
+    def _junction(self, link, target):
+        import _winapi
+        _winapi.CreateJunction(target, link)
+
+    def test_junction_inside_folder_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as d:
+            outside = os.path.join(d, "outside")
+            root = os.path.join(d, "repo")
+            os.makedirs(outside)
+            os.makedirs(root)
+            Path(outside, "secret.py").write_text("x = eval(atob('aGk='))\n", encoding="utf-8")
+            Path(root, "a.py").write_text("print(1)\n", encoding="utf-8")
+            self._junction(os.path.join(root, "inner"), outside)
+            got = list(cr.files_from_folder(root))
+            read = [rel for rel, blob, why in got if blob is not None]
+            self.assertNotIn("inner/secret.py", read)
+            self.assertTrue(any(rel == "inner" and why and "not followed" in why for rel, blob, why in got))
+
+    def test_folder_that_is_a_junction_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            outside = os.path.join(d, "outside")
+            os.makedirs(outside)
+            Path(outside, "a.py").write_text("print(1)\n", encoding="utf-8")
+            link = os.path.join(d, "link")
+            self._junction(link, outside)
+            with self.assertRaises(RuntimeError):
+                list(cr.files_from_folder(link))
+
+
 class TestAllowlist(unittest.TestCase):
     SRC = "x = eval(atob('aGk='))\n"
 
