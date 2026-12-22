@@ -52,8 +52,6 @@ class TestReadmeExamples(unittest.TestCase):
             code = line.split("#", 1)[0]
             runs = re.search(r"\b(python3?|py\s+-3)\s+(-[A-Za-z]+\s+)*-[mc]\s", code)   # -m and -c (Codex round 1)
             if runs and not re.search(r"\b(python3?|py\s+-3)\s+(-[A-Za-z]+\s+)*-I\b", code):
-                if "PYTHONPATH=" in code:      # -I would drop PYTHONPATH: this form is explained in the README
-                    continue
                 bad.append(f"{n}: {line.strip()}")
         self.assertEqual(bad, [])
 
@@ -104,6 +102,37 @@ class TestInventory(Fixture):
         inv = scan.build_inventory(self.roots, NOW)                     # system_python is False in the roots
         self.assertIn("3.1", inv["packages"]["PyPI"].get("basepkg", []))
 
+    def test_inheriting_venv_reads_its_own_base_python(self):  # Codex round 2: use pyvenv.cfg home, not only defaults
+        base = self.d / "basepy"
+        write(base / "lib" / "python3.14" / "site-packages" / "basepkg2-1.0.dist-info" / "METADATA", "Name: basepkg2\nVersion: 1.0\n")
+        (base / "bin").mkdir(parents=True, exist_ok=True)
+        write(self.d / "venv" / "pyvenv.cfg", f"home = {base / 'bin'}\ninclude-system-site-packages = true\n")
+        old = scan.SYSTEM_PY_DIRS
+        scan.SYSTEM_PY_DIRS = []
+        self.addCleanup(setattr, scan, "SYSTEM_PY_DIRS", old)
+        inv = scan.build_inventory(self.roots, NOW)
+        self.assertIn("1.0", inv["packages"]["PyPI"].get("basepkg2", []))
+
+    def test_inheriting_venv_with_unfound_base_is_incomplete(self):
+        write(self.d / "venv" / "pyvenv.cfg", f"home = {self.d / 'nowhere' / 'bin'}\ninclude-system-site-packages = true\n")
+        old = scan.SYSTEM_PY_DIRS
+        scan.SYSTEM_PY_DIRS = []
+        self.addCleanup(setattr, scan, "SYSTEM_PY_DIRS", old)
+        self.assertFalse(scan.build_inventory(self.roots, NOW)["complete"])
+
+    def test_excluded_site_packages_inside_a_venv_is_never_read(self):  # Codex round 2, #3
+        import re
+        scan.EXCLUDE = re.compile(r"site-packages")
+        self.addCleanup(setattr, scan, "EXCLUDE", scan.config.NEVER)
+        inv = scan.build_inventory(self.roots, NOW)
+        self.assertNotIn("samplelib", inv["packages"].get("PyPI", {}))
+
+    def test_excluded_node_root_is_never_read(self):
+        import re
+        scan.EXCLUDE = re.compile(re.escape(str(self.d / "app")))
+        self.addCleanup(setattr, scan, "EXCLUDE", scan.config.NEVER)
+        inv = scan.build_inventory(self.roots, NOW)
+        self.assertNotIn("padkit", inv["packages"].get("npm", {}))
     def test_scanned_code_never_runs(self):  # a bad .pth must not execute
         scan.build_inventory(self.roots, NOW)
         self.assertFalse(any(self.d.rglob("PWNED")) or os.path.exists("PWNED"))

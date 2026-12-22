@@ -109,6 +109,21 @@ def load_allow(path: str = None) -> list:
         return []
 
 
+class _Capped(list):
+    """A findings list with a hard size: appends past it are dropped and remembered, so one huge file cannot grow
+    memory without bound (Daybreak #9 + Codex review, Dec 22 2026). The scan then stops and says so."""
+
+    def __init__(self, limit: int):
+        super().__init__()
+        self.limit, self.overflow = limit, False
+
+    def append(self, item):
+        if len(self) >= self.limit:
+            self.overflow = True
+            return
+        super().append(item)
+
+
 def apply_allow(findings: list, hashes: dict, allow: list, today: str) -> list:
     keep = []
     for f in findings:
@@ -2510,7 +2525,7 @@ def _final_path(fd: int):
     return p[4:] if p.startswith("\\\\?\\") else p
 
 
-def _inside_root(fd: int, root: str) -> bool:
+def _inside_root(fd: int, base: str) -> bool:
     """True when the opened file really lives inside root. Windows has no openat/O_NOFOLLOW, so a folder on the way
     could be swapped for a junction after it was checked: this proves containment after the open (Codex review,
     Dec 22 2026). Elsewhere the dir_fd walk already guarantees it."""
@@ -2522,7 +2537,7 @@ def _inside_root(fd: int, root: str) -> bool:
         return False
     if not fp:
         return False
-    base = os.path.normcase(os.path.realpath(root)).rstrip("\\") + "\\"
+    base = os.path.normcase(base).rstrip("\\") + "\\"     # resolved ONCE at the start of the walk (Codex review)
     return os.path.normcase(fp).startswith(base)
 
 
@@ -2532,7 +2547,7 @@ def files_from_folder(root: str):
     if hasattr(os, "fwalk") and os.open in os.supports_dir_fd:
         yield from _files_from_folder_fd(root)
         return
-    yield from _files_from_folder_paths(root)
+    yield from _files_from_folder_paths(root, os.path.realpath(root) if os.name == "nt" else root)
 
 
 SKIP_DIRS = (".git", "node_modules", "__pycache__")
@@ -2592,7 +2607,7 @@ def _files_from_folder_fd(root: str):
         yield os.path.relpath(missed, root).replace(os.sep, "/"), None, "skipped: folder changed or was never visited"
 
 
-def _files_from_folder_paths(root: str):
+def _files_from_folder_paths(root: str, base: str | None = None):
     import stat
     errors = []
     expected, visited = set(), set()
@@ -2624,7 +2639,7 @@ def _files_from_folder_paths(root: str):
                 if lst is None or (lst.st_ino, lst.st_dev) != (st.st_ino, st.st_dev):   # swapped after the check
                     yield rel, None, "skipped: changed while reading (not read)"      # a gap, never "just a link"
                     continue
-                if not _inside_root(fd, root):
+                if not _inside_root(fd, base or root):
                     yield rel, None, "skipped: resolves outside the folder (not read)"
                     continue
                 if not stat.S_ISREG(st.st_mode):
@@ -2716,8 +2731,11 @@ def _hook_hit(cands: list, anyexec: dict, imports: dict, direct_docs: dict | Non
 def scan(source, allow: list | None = None, today: str | None = None) -> dict:
     import hashlib
     from datetime import date
-    findings, skipped, n, read, hashes, gaps = [], [], 0, 0, {}, 0
+    findings, skipped, n, read, hashes, gaps = _Capped(4 * MAX_FINDINGS), [], 0, 0, {}, 0
     marks = {"read": [], "net": [], "cut": False}
+    allow = allow if allow is not None else load_allow()
+    day = today or date.today().isoformat()
+    counted = 0                                  # findings that are NOT allowed: only these use the budget
     for path, data, note in source:
         n += 1
         if note:
@@ -2731,8 +2749,10 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
             continue
         read += 1
         hashes[path] = hashlib.sha256(data).hexdigest()
+        before = len(findings)
         check_file(path, data, findings, marks)
-        if len(findings) > MAX_FINDINGS:
+        counted += sum(1 for f in apply_allow(findings[before:], hashes, allow, day) if not f.get("allowed"))
+        if counted > MAX_FINDINGS or findings.overflow:
             skipped.append(f"stopped after {MAX_FINDINGS} findings: the rest was not checked")
             gaps += 1
             break
@@ -2787,7 +2807,7 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
     for note in marks.get("gaps", []):                # a check that ran out of room is a gap, never a silent pass
         skipped.append(note)
         gaps += 1
-    findings = apply_allow(findings, hashes, allow if allow is not None else load_allow(), today or date.today().isoformat())
+    findings = apply_allow(list(findings), hashes, allow, day)
     if len(findings) > MAX_FINDINGS:     # the cap holds for the WHOLE answer (Daybreak #9 + Codex review, Dec 22 2026):
         # after the cross-file and install checks and the allowlist; the ones not allowed and most severe are kept
         findings.sort(key=lambda f: (bool(f.get("allowed")), -SEV.index(f["sev"]) if f.get("sev") in SEV else 0))

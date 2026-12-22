@@ -96,9 +96,9 @@ curl -fsSL -o hearthwatch.whl "$(curl -fsSL https://pypi.org/pypi/hearthwatch/js
   | python3 -I -c 'import json,sys; print([f["url"] for f in json.load(sys.stdin)["urls"] if f["filename"].endswith(".whl")][0])')"
 # 2. verify it against the sha256 PyPI publishes for that file (the "digests" field in the same JSON)
 sha256sum hearthwatch.whl
-# 3. run it from a folder that holds only the wheel, outside the folder you are checking
-#    (-I cannot be used here because it would drop PYTHONPATH; with -m Python also reads the current folder)
-PYTHONPATH="$PWD/hearthwatch.whl" python3 -m hearthwatch.check_repo https://github.com/sindresorhus/is
+# 3. run it, from outside the folder you are checking (-I: no files from the current folder, no user site,
+#    no PYTHON* variables; the wheel is put on the path by hand)
+python3 -I -c "import runpy,sys; sys.path.insert(0, 'hearthwatch.whl'); runpy.run_module('hearthwatch.check_repo', run_name='__main__', alter_sys=True)" https://github.com/sindresorhus/is
 ```
 
 Use it alongside your normal antivirus, not instead of it: it catches known tricks in code, not every kind

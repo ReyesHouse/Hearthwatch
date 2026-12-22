@@ -314,6 +314,29 @@ def read_python_dir(site: str) -> list[tuple[str, str]]:
     return out
 
 
+def _excluded(path: str) -> bool:
+    return bool(EXCLUDE.search(path) or EXCLUDE.search(os.path.realpath(path)))
+
+
+def _base_site_dirs(venv: str):
+    """Package folders of the base Python named by pyvenv.cfg `home` (its bin folder). None = no home line."""
+    try:
+        with _open_regular(os.path.join(venv, "pyvenv.cfg"), errors="replace") as fh:
+            m = re.search(r"(?im)^\s*home\s*=\s*(.+?)\s*$", fh.read(65536))
+    except OSError:
+        return None
+    if not m:
+        return None
+    prefix = os.path.dirname(m.group(1).rstrip("/\\"))
+    hits = []
+    for pat in ("lib/python3*/site-packages", "lib/python3*/dist-packages", "local/lib/python3*/dist-packages",
+                "Lib/site-packages"):
+        h, gaps = _glob_noting(os.path.join(prefix, pat))
+        hits += h
+        READ_GAPS_PRE.extend(gaps)
+    return hits
+
+
 def _inherits_system(venv: str) -> bool:
     """pyvenv.cfg include-system-site-packages = true: the venv also imports the system Python's packages, so those
     must be read too (Daybreak #2, Dec 22 2026). Unreadable cfg = a gap, and the system folders are read anyway."""
@@ -334,6 +357,8 @@ def read_python_env(venv: str) -> list[tuple[str, str]]:
     sites, gaps = _glob_noting(venv.rstrip("/") + "/lib/python*/site-packages")
     READ_GAPS.extend(gaps)                       # a folder inside the venv we could not open = can't say NO
     for site in sites:
+        if _excluded(site):
+            continue                                   # excluded in settings: never read (Codex review)
         out += read_python_dir(site)
     return out
 
@@ -427,17 +452,24 @@ def build_inventory(roots: dict, now: float) -> dict:
             if where not in pkgs[eco][n][v]:
                 pkgs[eco][n][v].append(where)
 
-    jobs = [("PyPI", v, (lambda v=v: read_python_env(v))) for v in roots["python_envs"]]
+    envs = [v for v in roots["python_envs"] if not _excluded(v)]     # excluded = never read (Daybreak #3)
+    jobs = [("PyPI", v, (lambda v=v: read_python_env(v))) for v in envs]
     may_be_empty = set()
     READ_GAPS_PRE.clear()
-    if roots["system_python"] or any(_inherits_system(v) for v in roots["python_envs"]):
+    inherit = [v for v in envs if _inherits_system(v)]
+    if roots["system_python"] or inherit:
         found = []
+        for v in inherit:                              # the base Python the venv names in pyvenv.cfg (Codex review)
+            hits = _base_site_dirs(v)
+            if hits is not None and not hits:
+                READ_GAPS_PRE.append(v + " (its base Python's packages were not found)")
+            found += hits or []
         for pat in SYSTEM_PY_DIRS:
             hits, gaps = _glob_noting(pat)
             found += hits
             READ_GAPS_PRE.extend(gaps)                 # a folder we could not open on the way = can't say NO
-        for d in found:
-            if EXCLUDE.search(d) or EXCLUDE.search(os.path.realpath(d)):
+        for d in dict.fromkeys(found):
+            if _excluded(d):
                 continue                               # excluded in settings: never read (Daybreak #3)
             jobs.append(("PyPI", d, (lambda d=d: read_python_dir(d))))
             may_be_empty.add(d)
@@ -455,7 +487,7 @@ def build_inventory(roots: dict, now: float) -> dict:
     readable_pp = [d for d in roots.get("python_paths", []) if d not in unreadable_pp]
     jobs += [("PyPI", d, (lambda d=d: read_python_dir(d))) for d in readable_pp]
     may_be_empty.update(readable_pp)                           # a readable PYTHONPATH folder may hold no packages
-    jobs += [("npm", r, (lambda r=r: read_node_root(r)[0])) for r in roots["node_roots"]]
+    jobs += [("npm", r, (lambda r=r: read_node_root(r)[0])) for r in roots["node_roots"] if not _excluded(r)]
     jobs.append(("Ubuntu", str(DPKG_STATUS), lambda: read_dpkg()))
     READ_GAPS.clear()
     READ_GAPS.extend(READ_GAPS_PRE)

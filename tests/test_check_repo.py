@@ -144,6 +144,35 @@ class TestFindingCap(unittest.TestCase):
         self.assertEqual(len(res["findings"]), 1)
         self.assertFalse(res["findings"][0].get("allowed"))
 
+class TestFindingBudget(unittest.TestCase):  # Codex round 2: a processing bound, and allowed findings cost nothing
+    def setUp(self):
+        old = cr.MAX_FINDINGS
+        self.addCleanup(setattr, cr, "MAX_FINDINGS", old)
+
+    def test_allowed_findings_do_not_use_the_budget(self):
+        import hashlib
+        cr.MAX_FINDINGS = 2
+        a = "".join(f"x{i} = eval(atob('aGk='))\n" for i in range(5)).encode()
+        allow = [{"file": "a.js", "rule": f["rule"], "sha256": hashlib.sha256(a).hexdigest(), "review": "2099-01-01"}
+                 for f in cr.scan(iter([("a.js", a, None)]), allow=[])["findings"]]
+        res = cr.scan(iter([("a.js", a, None), ("b.js", b"y = eval(atob('aGk='))\n", None)]), allow=allow, today="2030-01-01")
+        self.assertTrue(any(f["file"] == "b.js" for f in res["findings"]), res["findings"])
+
+    def test_one_file_cannot_grow_the_list_without_bound(self):
+        cr.MAX_FINDINGS = 3
+        seen = []
+        real = cr.check_file
+
+        def spy(path, data, findings, marks):
+            real(path, data, findings, marks)
+            seen.append(len(findings))
+        from unittest import mock
+        src = "".join(f"x{i} = eval(atob('aGk='))\n" for i in range(200)).encode()
+        with mock.patch.object(cr, "check_file", side_effect=spy):
+            res = cr.scan(iter([("a.js", src, None)]))
+        self.assertLessEqual(max(seen), 4 * 3)
+        self.assertEqual(res["verdict"], "RED")
+
 @unittest.skipUnless(os.name == "nt", "NTFS junctions are Windows-only")
 class TestWindowsJunctions(unittest.TestCase):
     """Daybreak finding #8 (Dec 22 2026): a junction inside (or as) the folder must never lead the walk outside it."""
@@ -177,14 +206,25 @@ class TestWindowsJunctions(unittest.TestCase):
             self._junction(os.path.join(root, "j"), outside)
             fd = os.open(os.path.join(root, "j", "s.py"), os.O_RDONLY)
             try:
-                self.assertFalse(cr._inside_root(fd, root))
+                self.assertFalse(cr._inside_root(fd, os.path.realpath(root)))
             finally:
                 os.close(fd)
             fd = os.open(os.path.join(root, "a.py"), os.O_RDONLY)
             try:
-                self.assertTrue(cr._inside_root(fd, root))
+                self.assertTrue(cr._inside_root(fd, os.path.realpath(root)))
             finally:
                 os.close(fd)
+
+    def test_root_is_resolved_once_at_the_start(self):  # Codex round 2: anchor the boundary, never recompute it
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            for i in range(3):
+                Path(d, f"f{i}.py").write_text("x\n", encoding="utf-8")
+            real = os.path.realpath
+            calls = []
+            with mock.patch.object(cr.os.path, "realpath", side_effect=lambda p, *a, **k: (calls.append(p), real(p, *a, **k))[1]):
+                list(cr.files_from_folder(d))
+            self.assertLessEqual(len(calls), 1, calls)
 
     def test_folder_that_is_a_junction_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
