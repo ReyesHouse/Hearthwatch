@@ -368,6 +368,8 @@ def read_python_env(venv: str) -> list[tuple[str, str]]:
 def read_node_root(root: str) -> tuple[list[tuple[str, str]], str]:
     for rel in ("node_modules/.package-lock.json", "package-lock.json"):
         f = os.path.join(root, rel)
+        if _excluded(f) or _excluded(os.path.dirname(f)):
+            continue                              # excluded in settings: never read (Codex review)
         if os.path.islink(f):
             READ_GAPS.append(f + " (lockfile is a link, not followed)")
             return [], ""

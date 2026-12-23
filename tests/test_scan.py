@@ -140,6 +140,12 @@ class TestInventory(Fixture):
         inv = scan.build_inventory(self.roots, NOW)
         self.assertNotIn("evil", inv["packages"].get("PyPI", {}))
         self.assertIn("samplelib", inv["packages"]["PyPI"])
+    def test_excluded_node_modules_lockfile_is_never_read(self):  # Codex round 4: enforce at the lockfile read
+        import re
+        scan.EXCLUDE = re.compile(r"node_modules")
+        self.addCleanup(setattr, scan, "EXCLUDE", scan.config.NEVER)
+        items, _ = scan.read_node_root(str(self.d / "app"))
+        self.assertEqual(items, [])
     def test_scanned_code_never_runs(self):  # a bad .pth must not execute
         scan.build_inventory(self.roots, NOW)
         self.assertFalse(any(self.d.rglob("PWNED")) or os.path.exists("PWNED"))
