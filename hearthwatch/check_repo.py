@@ -109,18 +109,30 @@ def load_allow(path: str = None) -> list:
         return []
 
 
+class _Full(Exception):
+    pass
+
+
 class _Capped(list):
-    """A findings list with a hard size: appends past it are dropped and remembered, so one huge file cannot grow
-    memory without bound (Daybreak #9 + Codex review, Dec 22 2026). The scan then stops and says so."""
+    """A findings list with a hard size (Daybreak #9 + Codex review, Dec 22 2026). Past it the work STOPS (_Full),
+    so one huge file cannot grow memory or keep running. Findings the allowlist already covers for THIS file are
+    kept aside (allowed_rules is set per file from its sha256) and never fill the budget."""
 
     def __init__(self, limit: int):
         super().__init__()
         self.limit, self.overflow = limit, False
+        self.allowed_rules, self.allowed_items, self.allowed_dropped = set(), [], 0
 
     def append(self, item):
+        if item.get("rule") in self.allowed_rules:
+            if len(self.allowed_items) < self.limit:
+                self.allowed_items.append(item)
+            else:
+                self.allowed_dropped += 1
+            return
         if len(self) >= self.limit:
             self.overflow = True
-            return
+            raise _Full()
         super().append(item)
 
 
@@ -2750,12 +2762,18 @@ def scan(source, allow: list | None = None, today: str | None = None) -> dict:
         read += 1
         hashes[path] = hashlib.sha256(data).hexdigest()
         before = len(findings)
-        check_file(path, data, findings, marks)
+        findings.allowed_rules = {a["rule"] for a in allow if a.get("file") == path and a.get("sha256") == hashes[path]
+                                  and a.get("review", "") >= day}
+        try:
+            check_file(path, data, findings, marks)
+        except _Full:
+            pass                                   # overflow: stop this file now; reported just below
         counted += sum(1 for f in apply_allow(findings[before:], hashes, allow, day) if not f.get("allowed"))
         if counted > MAX_FINDINGS or findings.overflow:
             skipped.append(f"stopped after {MAX_FINDINGS} findings: the rest was not checked")
             gaps += 1
             break
+    findings = list(findings) + findings.allowed_items
     extra, cut = cross_file(findings, marks)
     findings = findings + extra
     pyexec = marks.get("pyexec", {})

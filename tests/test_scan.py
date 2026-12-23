@@ -133,6 +133,13 @@ class TestInventory(Fixture):
         self.addCleanup(setattr, scan, "EXCLUDE", scan.config.NEVER)
         inv = scan.build_inventory(self.roots, NOW)
         self.assertNotIn("padkit", inv["packages"].get("npm", {}))
+    def test_excluded_package_inside_an_allowed_site_is_never_read(self):  # Codex round 3: enforce at the read
+        import re
+        scan.EXCLUDE = re.compile(r"evil-1\.0\.dist-info")
+        self.addCleanup(setattr, scan, "EXCLUDE", scan.config.NEVER)
+        inv = scan.build_inventory(self.roots, NOW)
+        self.assertNotIn("evil", inv["packages"].get("PyPI", {}))
+        self.assertIn("samplelib", inv["packages"]["PyPI"])
     def test_scanned_code_never_runs(self):  # a bad .pth must not execute
         scan.build_inventory(self.roots, NOW)
         self.assertFalse(any(self.d.rglob("PWNED")) or os.path.exists("PWNED"))

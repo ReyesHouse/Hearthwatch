@@ -298,6 +298,8 @@ def read_python_dir(site: str) -> list[tuple[str, str]]:
         elif name.endswith(".egg-info"):
             files.append(os.path.join(d, "PKG-INFO") if os.path.isdir(d) or os.path.islink(d) else d)
     for f in files:
+        if _excluded(f) or _excluded(os.path.dirname(f)):
+            continue                          # excluded in settings: checked at the read itself (Codex review)
         if os.path.islink(f) or os.path.islink(os.path.dirname(f)):
             bad.append(f)                     # not followed: it could point anywhere
             continue
