@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.5.1 (2026-12-23)
+
+A security scan by an outside tool (OpenAI's Codex Security) reported 9 findings; each was checked against the code.
+The ones in released code are fixed here, each with a test that fails on 0.5.0, and the fixes went through four rounds
+of outside review until nothing blocking was left. Thank you, reviewers.
+
+- **Windows folder checks could read outside the folder** (the one High): `os.path.islink` misses NTFS junctions and
+  `O_NOFOLLOW` does nothing on Windows, so a junction inside the folder led the check elsewhere. Junctions and other
+  reparse points are never followed now; every opened file must really live inside the folder (its final path is
+  checked after opening, against the folder's path resolved once at the start); a file swapped mid-read is a gap.
+- **Package inventory**: a venv with `include-system-site-packages = true` now also reads its base Python's packages
+  (from `pyvenv.cfg` `home`; none found = incomplete, never a quiet NO). Excluded folders are never read, checked at
+  the read itself (venvs, site-packages, single packages, Node lockfiles). Metadata, lockfiles, package.json and the
+  dpkg status file are opened only as regular files: a FIFO can no longer hang the scan.
+- **Finding limit**: one file can no longer overshoot it or grow memory without bound; work stops when the list is
+  full (reported as a gap), and findings your allowlist already covers never use the budget.
+- **Key search**: a crash in the history check is INCOMPLETE (exit 4), never a crash, and an old `summary.json` is
+  removed before each run so a failed run can't leave "complete" behind.
+- **README**: every example runs Python with `-I` (no files from the current folder, no user site, no PYTHON*
+  variables), including the wheel-only example, which now puts the wheel on the path itself.
 ## 0.5.0 (2026-12-07)
 
 An outside reviewer ran 13 inert probes against 0.4.1: 11 came back GREEN and 2 YELLOW. Then it reviewed the fixes
